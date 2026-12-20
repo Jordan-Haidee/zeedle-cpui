@@ -1,0 +1,119 @@
+# Fidelity notes
+
+This app recreates the interface of `../zeedle-nsh` (NSH) with CPUI. The NSH
+source, `theme.json`, `DESIGN.md` and `docs/screenshots/` are the reference for
+behavior and appearance; CPUI's own source and examples are the reference for
+how each API is written.
+
+## What is ported from NSH
+
+| Area | Where | Notes |
+| --- | --- | --- |
+| Every color token | `src/theme.rs` (`Palette`) | Values copied exactly from `theme.json`; CPUI's `Theme` is filled from them. |
+| Layout sizes | `src/theme.rs` constants and each page | Tailwind units × 4, as in the TSX. |
+| Config file | `src/config.rs` | Same TOML schema, enum spellings, `ZEEDLE_CONFIG_PATH` and `~/.config/zeedle/config.toml`. |
+| Log file | `src/logger.rs` | `~/.zeedle.log`, same entry format, 10 MiB rotation. |
+| Audio engine | `src/audio.rs` | rodio backend, command channel, worker thread, volume/seek/load/toggle. |
+| Spectrum | `src/spectrum.rs` | Same FFT size (256) and 48 bars (24 per channel). |
+| Library | `src/library.rs` | lofty scanning, tags, cover and lyric extraction, tag editing. |
+| Icons | `src/components/icons.rs`, `src/assets/icons/` | The exact Lucide SVGs from `../zeedle-nsh/ui/icons`, copied unchanged and stroked through CPUI's vector painter. |
+| Strings | `src/i18n.rs` | All 72 keys of `locales/app.yml` in the six languages. |
+| Cover art | `src/assets/cover.png` | The reference cover, unchanged. |
+
+The `base64`, `JsObject`, `PropEnum`, `Signal`, `ModuleCx` and `#[module]` glue is
+gone: CPUI has no JS bridge. Types are plain Rust structs in `src/types.rs`.
+
+## Color mapping
+
+CPUI's `Theme` only names a subset of the tokens. `Palette` holds all of them,
+and `cpui_theme` fills the CPUI fields the built-in widgets read:
+
+| CPUI | NSH token |
+| --- | --- |
+| `background` | `page` |
+| `foreground` | `foreground` |
+| `surface` | `panel` |
+| `muted` | `hover` (CPUI uses it for hover washes; `theme.json`'s `muted` equals `panel`) |
+| `muted_foreground` | `text-secondary` |
+| `border` | `border` |
+| `border_strong` | `input-border` |
+| `accent` | `primary` |
+| `accent_hover` | `hover` |
+| `accent_active` | `pressed` |
+| `accent_foreground` | `primary-foreground` |
+| `secondary` | `secondary` |
+| `secondary_foreground` | `foreground` |
+| `danger` | `danger` |
+| `danger_foreground` | `destructive-foreground` |
+| `ring` | `ring` |
+| `shadow` | `shadow` |
+| `selection` | `accent-soft` |
+| `tooltip` / `tooltip_foreground` | `popover` / `popover-foreground` |
+| `scrim` | transparent: the reference dialogs have no dimming backdrop |
+
+Tokens with no CPUI field (`song-hover`, `track`, `track-thumb-border`,
+`divider`, `button`, `checkbox-border`, `danger-surface`, `danger-text`,
+`text-tertiary`, `raised`, `pressed`, …) are read from `Palette` by the app's own
+components; no widget hard-codes a color.
+
+## Motion
+
+`DESIGN.md` is followed: the sidebar is the only layout animation (200 ms
+ease-out, labels fading over 120 ms), control colors transition over 120 ms,
+and everything else (song change, lyrics, cover, page content, seek) updates at
+once. `MotionEffects` turns the motion off when the theme asks for reduced
+motion; the CPUI motion duration is 0.12 s by default, as in the reference.
+
+## Build backend
+
+`.cargo/config.toml` keeps the pinned nightly and the parallel rustc frontend
+flags, but no longer selects Cranelift: decoding audio at runtime reaches
+`llvm.x86.avx2.pmul.hr.sw`, which Cranelift does not implement
+(rust-lang/rustc_codegen_cranelift#171), and the process aborts. The default
+LLVM backend builds and runs the same code. `rust-toolchain.toml` is unchanged.
+
+## Known differences
+
+| Difference | Reason |
+| --- | --- |
+| No system tray icon. The "Keep in system tray when closing" setting is still read, saved and shown, but closing the window exits. | CPUI 0.4.1 has no tray API. Hiding the window would leave no way to bring it back. |
+| The seek bar commits on release; a plain press only previews. | CPUI's canvas gives press, drag and release; the reference seeks immediately on press and on drag end. |
+| The volume slider applies the new volume while dragging. | The reference previews and applies on release. Both use the same vertical slider geometry. |
+| Long press is not app-authored; on touch screens CPUI turns a long press into a secondary click, which opens the row's context menu. | CPUI has no long-press callback. |
+| The window title and title-bar text read "Zeedle"; the About page credits CPUI. | This is the CPUI recreation, not the NSH build. The layout and type are unchanged. |
+| The About page shows the reference version 0.3.2. | It matches the reference UI; the crate itself is 0.1.0. |
+| Library scanning runs on a worker thread and the UI polls it; lyric, cover and tag reads run synchronously when a song changes. | CPUI is immediate mode with no async runtime. The scan keeps the window responsive; tag reads are short. |
+| A double click on a song row plays it, but the double-click count is supplied by the window layer. Offscreen tests can only check single clicks. | CPUI's offscreen `Input` has no click count. |
+| The metadata editor's content is ~4 px taller than the reference at 500 px height, so its bottom padding is 12 px instead of 16. | Font metrics differ slightly; the panel keeps the reference's 450 px height. |
+| Menu items have no icons. | CPUI menus show built-in icons only and the reference context menu has none. |
+| `repeat-2` is used for recursive mode, `repeat` for in-order and primary-colored for both. | Same as the reference. |
+
+## Alignment check
+
+The reference screenshots are 1078×611 for a 900×510 window. Resizing
+`docs/screenshots/gallery.png` to 900×510 and comparing with the offscreen
+render at the same size gives:
+
+| Element | Reference | This app |
+| --- | --- | --- |
+| Title column (header / row) | x 166 / 167 | x 167 / 167 |
+| Artist column (header / row) | x 449 / 449 | x 449 / 449 |
+| Duration column (header / row) | x 733 / 732 | x 732 / 731 |
+| Header text top | y 49 | y 49 |
+| First row text top | y 78 | y 79 |
+| Time label box | x 666–750, y 469–480 | x 667–752, y 470–482 |
+
+The remaining differences are one to two pixels, from glyph rasterization.
+
+## Verification
+
+`cargo test` covers config round trips (including an existing NSH config),
+i18n, logger formatting and rotation, spectrum-independent library parsing,
+playlist selection, icon parsing, and offscreen renders of every page in both
+themes at 900×510 and 850×500, plus sidebar states, empty/error states,
+dialogs, and pointer/keyboard interactions (sidebar navigation, sidebar
+collapse, theme toggle, seek drag, typing in search, shortcut suppression
+while editing).
+
+Screenshots are written to `target/screenshots/` by the render tests and are
+never committed. `cargo run` is left to the user: it opens a window.

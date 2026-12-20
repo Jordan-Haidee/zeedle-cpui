@@ -1,3 +1,53 @@
-fn main() {
-    println!("Hello, world!");
+//! Zeedle, rebuilt with CPUI.
+
+mod app;
+mod audio;
+mod components;
+mod config;
+mod i18n;
+mod library;
+mod logger;
+mod pages;
+#[cfg(test)]
+mod render_tests;
+mod spectrum;
+mod theme;
+mod types;
+
+use cpui::{Appearance, Options};
+
+use crate::app::App;
+use crate::config::Config;
+use crate::theme::{cpui_themes, default_font_family};
+
+fn main() -> Result<(), cpui::Error> {
+    logger::init_default_logger(None);
+    let config = Config::load();
+    let (light, dark) = cpui_themes();
+    let fonts = {
+        let mut fonts = cpui::FontSet::default();
+        fonts.ui = vec![cpui::FontSpec::Name(default_font_family().into())];
+        fonts
+    };
+    let appearance = if config.follow_system_theme {
+        Appearance::System
+    } else if config.light_ui {
+        Appearance::Light
+    } else {
+        Appearance::Dark
+    };
+    let mut options = Options::new("Zeedle")
+        .size(900, 510)
+        .min_size(850, 500)
+        .centered()
+        .resizable(true)
+        .decorations(false)
+        .app_id("dev.zeedle.music-player")
+        .fonts(fonts)
+        .themes(light, dark)
+        .appearance(appearance);
+    if let Ok(icon) = cpui::Bitmap::from_png(app::COVER_PNG) {
+        options = options.icon(icon);
+    }
+    cpui::run(options, App::new(config))
 }

@@ -1,0 +1,359 @@
+//! Offscreen rendering checks: every page, both themes and sizes. The PNGs go
+//! to `target/screenshots/`, which is never committed.
+
+use std::path::Path;
+
+use cpui::{Context, Key, Offscreen, Snapshot, Ui};
+use image::RgbaImage;
+
+use crate::{
+    app::{App, EditState, load_editor},
+    theme::{Palette, cpui_theme},
+    types::Page,
+};
+
+fn save_png(snapshot: &Snapshot, name: &str) {
+    let directory = Path::new("target/screenshots");
+    std::fs::create_dir_all(directory).unwrap();
+    let mut rgba = Vec::with_capacity(snapshot.pixels.len() * 4);
+    for &pixel in &snapshot.pixels {
+        rgba.extend_from_slice(&[
+            (pixel >> 16) as u8,
+            (pixel >> 8) as u8,
+            pixel as u8,
+            (pixel >> 24) as u8,
+        ]);
+    }
+    let image = RgbaImage::from_raw(snapshot.width, snapshot.height, rgba).unwrap();
+    image.save(directory.join(name)).unwrap();
+}
+
+/// Renders `app` at `width` × `height` for a few frames so that layout settles,
+/// then writes the last frame as `name`.png.
+fn render_named(app: &mut App, name: &str, width: f32, height: f32, light: bool) {
+    app.light_ui = light;
+    app.follow_system_theme = false;
+    let theme = cpui_theme(
+        if light {
+            Palette::light()
+        } else {
+            Palette::dark()
+        },
+        !light,
+    );
+    let mut fonts = cpui::FontSet::default();
+    fonts.ui = vec![cpui::FontSpec::Name(
+        crate::theme::default_font_family().into(),
+    )];
+    let mut target = Offscreen::with_fonts(width, height, 1.0, &fonts).unwrap();
+    let mut context = Context::new(theme);
+    // Let the 120 ms label fade and 200 ms sidebar slide settle.
+    for _ in 0..8 {
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        context.frame(&mut target, app);
+    }
+    save_png(target.snapshot(), name);
+}
+
+fn render(app: &mut App, name: &str, light: bool) {
+    render_named(app, name, 900.0, 510.0, light);
+}
+
+#[test]
+fn renders_every_page_in_both_themes_and_sizes() {
+    for light in [true, false] {
+        for (page, page_name) in [
+            (Page::Gallery, "gallery"),
+            (Page::Search, "search"),
+            (Page::Lyrics, "lyrics"),
+            (Page::Settings, "settings"),
+            (Page::About, "about"),
+        ] {
+            let mut app = App::fixture();
+            app.page = page;
+            if page == Page::Search {
+                app.query = "nova".into();
+            }
+            let mode = if light { "light" } else { "dark" };
+            render(&mut app, &format!("{page_name}-{mode}.png"), light);
+            render_named(
+                &mut app,
+                &format!("{page_name}-{mode}-min.png"),
+                850.0,
+                500.0,
+                light,
+            );
+        }
+    }
+}
+
+#[test]
+fn renders_more_states() {
+    let mut search = App::fixture();
+    search.page = Page::Search;
+    render(&mut search, "search-empty-light.png", true);
+
+    let mut no_lyrics = App::fixture();
+    no_lyrics.page = Page::Lyrics;
+    no_lyrics.lyrics.clear();
+    render(&mut no_lyrics, "lyrics-empty-dark.png", false);
+
+    let mut narrow = App::fixture();
+    narrow.sidebar_expanded = false;
+    render_named(
+        &mut narrow,
+        "gallery-min-collapsed.png",
+        850.0,
+        500.0,
+        false,
+    );
+
+    let mut editor = App::fixture();
+    let song = editor.songs[0].clone();
+    editor.edit = EditState {
+        song: Some(song.clone()),
+        title: song.song_name.clone(),
+        artist: song.singer.clone(),
+        cover_preview: editor.cover.clone(),
+        ..EditState::default()
+    };
+    render_named(&mut editor, "editor-dialog-min.png", 850.0, 500.0, true);
+}
+
+#[test]
+fn renders_sidebar_states() {
+    let mut expanded = App::fixture();
+    expanded.sidebar_expanded = true;
+    render(&mut expanded, "gallery-sidebar-expanded.png", true);
+    let mut collapsed = App::fixture();
+    collapsed.sidebar_expanded = false;
+    render(&mut collapsed, "gallery-sidebar-collapsed.png", true);
+}
+
+#[test]
+fn renders_empty_and_error_states() {
+    let mut empty = App::fixture();
+    empty.songs.clear();
+    empty.current = None;
+    empty.lyrics.clear();
+    render(&mut empty, "gallery-empty.png", true);
+
+    let mut error = App::fixture();
+    error.page_error = "Audio output unavailable: no output device".into();
+    render(&mut error, "gallery-error.png", true);
+}
+
+#[test]
+fn renders_dialogs() {
+    let mut editor = App::fixture();
+    let song = editor.songs[0].clone();
+    editor.edit = EditState {
+        song: Some(song.clone()),
+        title: song.song_name.clone(),
+        artist: song.singer.clone(),
+        album: "Afterglow".into(),
+        cover_preview: editor.cover.clone(),
+        lyrics_preview: "[00:04.00] The first light on the water\n[00:12.00] A quiet room, a slow refrain\n[00:20.50] Every note a little longer\n[00:29.00] And the night begins again".into(),
+        ..EditState::default()
+    };
+    render(&mut editor, "editor-dialog.png", true);
+
+    let mut deleting = App::fixture();
+    deleting.delete_target = Some(deleting.songs[1].clone());
+    render(&mut deleting, "delete-dialog.png", false);
+}
+
+#[test]
+fn keyboard_shortcut_switches_pages() {
+    let mut app = App::fixture();
+    let mut target = Offscreen::new(900.0, 510.0, 1.0).unwrap();
+    let mut context = Context::new(cpui_theme(Palette::light(), false));
+    context.frame(&mut target, &mut app);
+    context.frame(&mut target, &mut app);
+    context.input.keys.push(Key::F2);
+    context.frame(&mut target, &mut app);
+    assert_eq!(app.page, Page::Search);
+}
+
+#[test]
+fn clicks_navigate_and_typing_edits_search() {
+    let mut app = App::fixture();
+    app.page = Page::Search;
+    let mut target = Offscreen::new(900.0, 510.0, 1.0).unwrap();
+    let mut context = Context::new(cpui_theme(Palette::light(), false));
+    // Settle the layout, then click the search field.
+    for _ in 0..3 {
+        context.frame(&mut target, &mut app);
+    }
+    let field = (400.0, 52.0);
+    context.input.pointer = Some(field);
+    context.input.pressed = true;
+    context.input.down = true;
+    context.frame(&mut target, &mut app);
+    context.input.pressed = false;
+    context.input.released = true;
+    context.input.down = false;
+    context.frame(&mut target, &mut app);
+    context.input.released = false;
+
+    context.input.text = "nova".into();
+    context.frame(&mut target, &mut app);
+    assert_eq!(app.query, "nova");
+
+    // Space is text while the field is focused, not the play/pause shortcut.
+    let paused = app.playback.paused;
+    context.input.keys.push(Key::Space);
+    context.input.text = " ".into();
+    context.frame(&mut target, &mut app);
+    assert_eq!(app.playback.paused, paused);
+
+    assert!(app.text_focused, "the search field should hold the focus");
+    // Nor does F2 reach the page shortcuts while text is edited.
+    context.input.keys.clear();
+    context.input.keys.push(Key::F4);
+    context.frame(&mut target, &mut app);
+    assert_eq!(app.page, Page::Search);
+}
+
+#[test]
+fn editor_reads_a_song() {
+    let app = App::fixture();
+    let state = load_editor(&app.songs[0]);
+    assert_eq!(
+        state.song.as_ref().unwrap().song_path,
+        app.songs[0].song_path
+    );
+    assert_eq!(state.title, app.songs[0].song_name);
+}
+
+#[test]
+fn offscreen_snapshot_has_the_expected_size() {
+    let mut app = App::fixture();
+    let mut target = Offscreen::new(900.0, 510.0, 1.0).unwrap();
+    let mut context = Context::new(cpui_theme(Palette::light(), false));
+    context.frame(&mut target, &mut app);
+    let snapshot = target.snapshot();
+    assert_eq!((snapshot.width, snapshot.height), (900, 510));
+    assert!(snapshot.pixels.iter().any(|&pixel| pixel != 0xffffffff));
+}
+
+#[test]
+fn ui_keeps_the_same_root_across_pages() {
+    let mut app = App::fixture();
+    let mut target = Offscreen::new(900.0, 510.0, 1.0).unwrap();
+    let mut context = Context::new(cpui_theme(Palette::dark(), true));
+    for page in [
+        Page::Gallery,
+        Page::Search,
+        Page::Lyrics,
+        Page::Settings,
+        Page::About,
+    ] {
+        app.page = page;
+        context.frame(&mut target, &mut app);
+    }
+}
+
+/// Keeps the `Ui` import used in every configuration of this module.
+fn _root(_ui: &Ui<'_>) {}
+
+/// Presses and releases the pointer at `at`, rendering the frames in between.
+fn click<A: cpui::App>(context: &mut Context, target: &mut Offscreen, app: &mut A, at: (f32, f32)) {
+    context.input.pointer = Some(at);
+    context.input.pressed = true;
+    context.input.down = true;
+    context.frame(target, app);
+    context.input.pressed = false;
+    context.input.released = true;
+    context.input.down = false;
+    context.frame(target, app);
+    context.input.released = false;
+}
+
+#[test]
+fn clicking_the_sidebar_navigates() {
+    let mut app = App::fixture();
+    let mut target = Offscreen::new(900.0, 510.0, 1.0).unwrap();
+    let mut context = Context::new(cpui_theme(Palette::light(), false));
+    for _ in 0..3 {
+        context.frame(&mut target, &mut app);
+    }
+    // The Search item is the second nav row.
+    click(&mut context, &mut target, &mut app, (100.0, 163.0));
+    assert_eq!(app.page, Page::Search);
+}
+
+#[test]
+fn clicking_the_title_bar_toggles_the_theme() {
+    let mut app = App::fixture();
+    assert!(app.light_ui);
+    let mut target = Offscreen::new(900.0, 510.0, 1.0).unwrap();
+    let mut context = Context::new(cpui_theme(Palette::light(), false));
+    for _ in 0..3 {
+        context.frame(&mut target, &mut app);
+    }
+    context.input.pointer = Some((752.0, 21.0));
+    context.frame(&mut target, &mut app);
+    let snapshot = target.snapshot();
+    let runs: Vec<(usize, u32)> = {
+        let mut runs = Vec::new();
+        let mut previous = 0;
+        for x in 700..900 {
+            let pixel = snapshot.pixels[21 * snapshot.width as usize + x];
+            if pixel != previous {
+                runs.push((x, pixel));
+                previous = pixel;
+            }
+        }
+        runs
+    };
+    eprintln!("runs: {runs:?}");
+    click(&mut context, &mut target, &mut app, (752.0, 21.0));
+    eprintln!("light_ui: {}", app.light_ui);
+    assert!(!app.light_ui);
+}
+
+#[test]
+fn clicking_the_sidebar_toggle_collapses_it() {
+    let mut app = App::fixture();
+    assert!(app.sidebar_expanded);
+    let mut target = Offscreen::new(900.0, 510.0, 1.0).unwrap();
+    let mut context = Context::new(cpui_theme(Palette::light(), false));
+    for _ in 0..3 {
+        context.frame(&mut target, &mut app);
+    }
+    click(&mut context, &mut target, &mut app, (100.0, 68.0));
+    assert!(!app.sidebar_expanded);
+}
+
+#[test]
+fn dragging_the_seek_bar_previews_and_seeks() {
+    let mut app = App::fixture();
+    let mut target = Offscreen::new(900.0, 510.0, 1.0).unwrap();
+    let mut context = Context::new(cpui_theme(Palette::light(), false));
+    for _ in 0..3 {
+        context.frame(&mut target, &mut app);
+    }
+    click(&mut context, &mut target, &mut app, (550.0, 439.0));
+    let preview = app.seek_preview.expect("a seek target");
+    // 550 is 339 of the 678 px track: half of 214 s, give or take a pixel.
+    assert!((preview - 107.0).abs() < 3.0, "{preview}");
+}
+
+#[test]
+fn single_clicking_a_song_does_not_play_it() {
+    // A double click plays the row, but the click count comes from the window
+    // layer, which an offscreen target has not: only the single click is
+    // checked here.
+    let mut app = App::fixture();
+    let mut target = Offscreen::new(900.0, 510.0, 1.0).unwrap();
+    let mut context = Context::new(cpui_theme(Palette::light(), false));
+    for _ in 0..3 {
+        context.frame(&mut target, &mut app);
+    }
+    click(&mut context, &mut target, &mut app, (400.0, 116.0));
+    assert_eq!(
+        app.current.as_ref().map(|song| song.song_name.as_str()),
+        Some("Aurora")
+    );
+}

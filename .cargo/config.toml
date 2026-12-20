@@ -1,11 +1,7 @@
-[unstable]
-codegen-backend = true
-
 [build]
 rustflags = ["-Zunstable-options", "--jobs-frontend=8"]
 
 [profile.dev]
-codegen-backend = "cranelift"
 debug = "line-tables-only"
 incremental = false
 
