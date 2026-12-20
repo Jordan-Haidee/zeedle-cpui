@@ -59,6 +59,7 @@ Reference project (read-only, **never modify**):
   Rust code instead of rewriting them from scratch; keep their file formats and behavior
   compatible. See [Backend Reuse](#backend-reuse-audio-logging-config).
 - Do not commit generated screenshots or `target/` output.
+- Never use foolish, stupied and ‌extremely time-consuming commands, e.g., `find / -maxdepth 6`.
 
 ## Project Structure
 
