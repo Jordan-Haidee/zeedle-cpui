@@ -7,7 +7,7 @@ use std::{
         mpsc,
     },
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use rodio::Source;
@@ -142,11 +142,25 @@ pub fn try_start_spectrum_worker(
         let mut peak = 1e-6f32;
         let mut mags_left = vec![0.0; FFT_SIZE / 2];
         let mut mags_right = vec![0.0; FFT_SIZE / 2];
+        // A 256-sample chunk arrives every few milliseconds at 44.1 kHz, far
+        // more often than bars can be seen. Analyse the newest chunk at about
+        // 30 Hz and drop the rest, which keeps the FFT off the CPU otherwise.
+        const ANALYSIS_INTERVAL: Duration = Duration::from_millis(33);
+        let mut last_analysis = Instant::now() - ANALYSIS_INTERVAL;
 
-        while let Ok(chunk) = rx.recv() {
+        while let Ok(mut chunk) = rx.recv() {
             if !spectrum_enabled.load(Ordering::Relaxed) {
                 continue;
             }
+            // Only the latest audio matters; stale chunks are discarded.
+            while let Ok(newer) = rx.try_recv() {
+                chunk = newer;
+            }
+            let now = Instant::now();
+            if now.duration_since(last_analysis) < ANALYSIS_INTERVAL {
+                continue;
+            }
+            last_analysis = now;
 
             if chunk.left.len() != FFT_SIZE || chunk.right.len() != FFT_SIZE {
                 continue;

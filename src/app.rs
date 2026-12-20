@@ -6,7 +6,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use cpui::{Appearance, Bitmap, Ui};
+use cpui::{AppControl, Appearance, Bitmap, Ui, Waker, Window};
 
 use crate::{
     audio,
@@ -16,7 +16,6 @@ use crate::{
     theme::Palette,
     types::{EditorMetadata, LyricItem, Page, PlayMode, PlaybackState, SongInfo, SortField},
 };
-
 /// The shared cover art shown when a song has none.
 pub const COVER_PNG: &[u8] = include_bytes!("assets/cover.png");
 
@@ -70,7 +69,8 @@ pub struct App {
     /// The worker's count of finished tracks as last seen; a change advances the playlist.
     pub completed_tracks: Option<u32>,
     pub playback: PlaybackState,
-    pub config_dirty_since: Option<Instant>,
+    /// Set by a change that should be written at the next close.
+    pub config_dirty: bool,
     pub manual_lyrics_until: Option<Instant>,
     pub last_auto_lyric: Option<usize>,
     pub lyric_scroll_ignore_until: Option<Instant>,
@@ -94,6 +94,21 @@ pub struct App {
     pub text_focused: bool,
     /// The sidebar's animated width this frame.
     pub sidebar_width: f32,
+    /// A playback change happened outside `ui`, so the next frame must be drawn
+    /// even if the player was paused when it did.
+    pub needs_repaint: bool,
+    /// The first scan is started from `update`, where a waker can wake the
+    /// app when it finishes; the window stays hidden until it has.
+    pub scan_started: bool,
+    pub window_shown: bool,
+    /// A close asked to keep the window in the tray.
+    pub hide_after_close: bool,
+    /// The tray's Exit was chosen.
+    pub quit_requested: bool,
+    pub tray: Option<crate::tray::Tray>,
+    pub tray_language: Option<Language>,
+    /// The platform refused a tray icon; do not try again.
+    pub tray_failed: bool,
 }
 
 impl App {
@@ -141,7 +156,7 @@ impl App {
             delete_target: None,
             completed_tracks: None,
             playback: audio::snapshot(),
-            config_dirty_since: None,
+            config_dirty: false,
             manual_lyrics_until: None,
             last_auto_lyric: None,
             lyric_scroll_ignore_until: None,
@@ -156,10 +171,20 @@ impl App {
             persist_config: true,
             text_focused: false,
             sidebar_width,
+            needs_repaint: false,
+            scan_started: false,
+            window_shown: false,
+            hide_after_close: false,
+            quit_requested: false,
+            tray: None,
+            tray_language: None,
+            tray_failed: false,
         };
         audio::set_volume(app.volume);
         audio::set_spectrum_enabled(app.show_spectrum);
-        app.refresh_songs(app.directory.clone());
+        // The scan itself starts in `update`, so its thread can wake the app
+        // when it finishes and the window can be shown then.
+        app.loading = true;
         app
     }
 
@@ -174,28 +199,14 @@ impl App {
     }
 
     pub fn touch_config(&mut self) {
-        self.config_dirty_since = Some(Instant::now());
-    }
-
-    /// Saves the config 250 ms after the last change, as the reference app does.
-    pub fn save_config_if_due(&mut self) {
-        if !self.persist_config {
-            return;
-        }
-        let Some(since) = self.config_dirty_since else {
-            return;
-        };
-        if since.elapsed() < Duration::from_millis(250) {
-            return;
-        }
-        self.config_dirty_since = None;
-        self.save_config();
+        self.config_dirty = true;
     }
 
     pub fn save_config(&mut self) {
         if !self.persist_config {
             return;
         }
+        self.config_dirty = false;
         self.config = Config {
             song_dir: self.directory.clone(),
             current_song_path: self
@@ -271,6 +282,11 @@ impl App {
 
     /// Starts reading `path` in the background; [`App::poll_scan`] applies it.
     pub fn refresh_songs(&mut self, path: PathBuf) {
+        self.start_scan(path, None);
+    }
+
+    /// Starts a scan, waking the app with `waker` when it finishes.
+    pub fn start_scan(&mut self, path: PathBuf, waker: Option<Waker>) {
         if self.scan_rx.is_some() {
             self.pending_scan = Some(path);
             return;
@@ -285,6 +301,9 @@ impl App {
             .spawn(move || {
                 let songs = library::scan(&path);
                 let _ = sender.send(songs);
+                if let Some(waker) = waker {
+                    waker.wake();
+                }
             })
             .expect("could not start the library scan");
     }
@@ -387,13 +406,7 @@ impl App {
             self.art = cover_bitmap(&active.song_path).or_else(|| self.cover.clone());
         }
         self.loading = false;
-        if !self.first_scan_logged {
-            self.first_scan_logged = true;
-            log::info!(
-                "first screen appeared in {} ms",
-                self.startup.elapsed().as_millis()
-            );
-        }
+        self.needs_repaint = true;
     }
 
     /// Plays `song`, adding it to the history unless `add_history` is false.
@@ -413,6 +426,7 @@ impl App {
         }
         self.lyrics = library::read_lyrics(std::path::Path::new(&song.song_path));
         self.art = cover_bitmap(&song.song_path).or_else(|| self.cover.clone());
+        self.needs_repaint = true;
         self.touch_config();
     }
 
@@ -497,6 +511,7 @@ impl App {
         } else {
             self.playback.paused = target;
         }
+        self.needs_repaint = true;
     }
 
     /// Seeks to `seconds`, showing the target until the worker reports it back.
@@ -509,6 +524,7 @@ impl App {
         };
         self.seek_preview = Some(next);
         self.seek_preview_at = Some(Instant::now());
+        self.needs_repaint = true;
         if self.audio_enabled {
             audio::seek(next);
         }
@@ -619,10 +635,58 @@ impl App {
             }
         }
     }
+
+    /// Creates the tray icon once, on the thread running the app's event loop.
+    fn ensure_tray(&mut self, waker: Waker) {
+        if self.tray.is_some() || self.tray_failed {
+            return;
+        }
+        match crate::tray::Tray::new(self.language, waker) {
+            Some(tray) => {
+                self.tray = Some(tray);
+                self.tray_language = Some(self.language);
+            }
+            None => {
+                self.tray_failed = true;
+                log::warn!("system tray unavailable on this platform");
+            }
+        }
+    }
+
+    /// Carries out the tray clicks and menu choices since the last frame.
+    fn poll_tray(&mut self, app: &mut AppControl<'_>) {
+        use crate::tray::TrayCommand;
+
+        if let Some(tray) = &self.tray
+            && self.tray_language != Some(self.language)
+        {
+            tray.set_language(self.language);
+            self.tray_language = Some(self.language);
+        }
+
+        let commands: Vec<TrayCommand> = match &self.tray {
+            Some(tray) => tray.events.try_iter().collect(),
+            None => Vec::new(),
+        };
+        for command in commands {
+            match command {
+                TrayCommand::ShowWindow => app.focus_window(Window::MAIN),
+                TrayCommand::Rescan => {
+                    self.start_scan(self.directory.clone(), Some(app.waker()));
+                }
+                TrayCommand::Exit => self.quit_requested = true,
+            }
+        }
+    }
 }
 
 impl cpui::App for App {
     fn ui(&mut self, ui: &mut Ui<'_>) {
+        // A close kept in the tray redraws once; hide the window in that frame.
+        if self.hide_after_close {
+            self.hide_after_close = false;
+            ui.hide_window();
+        }
         self.text_focused = false;
         ui.set_appearance(self.appearance());
         if self.follow_system_theme {
@@ -652,16 +716,70 @@ impl cpui::App for App {
         } else if !self.paused() {
             ui.request_repaint_after(Duration::from_millis(80));
         }
-        if self.config_dirty_since.is_some() {
-            ui.request_repaint_after(Duration::from_millis(250));
+        // A seek preview clears itself a little later; keep drawing until then.
+        if self.seek_preview.is_some() {
+            ui.request_repaint_after(Duration::from_millis(80));
         }
-        self.save_config_if_due();
+        // Playback changed outside `ui` (a new song, a seek, a scan result):
+        // draw once even if the worker was paused at the time.
+        if self.needs_repaint {
+            self.needs_repaint = false;
+            ui.request_repaint();
+        }
+    }
+
+    fn update(&mut self, app: &mut AppControl<'_>) {
+        if self.audio_enabled {
+            crate::audio::set_waker(app.waker());
+        }
+        // The first scan runs here, where its thread can be handed a waker:
+        // the window stays hidden until the library is in.
+        if !self.scan_started {
+            self.scan_started = true;
+            self.start_scan(self.directory.clone(), Some(app.waker()));
+        }
+        self.poll_scan();
+        if !self.window_shown && !self.loading {
+            self.window_shown = true;
+            app.show_window(Window::MAIN);
+            if !self.first_scan_logged {
+                self.first_scan_logged = true;
+                log::info!(
+                    "first screen appeared in {} ms",
+                    self.startup.elapsed().as_millis()
+                );
+            }
+        }
+
+        self.ensure_tray(app.waker());
+        self.poll_tray(app);
+
+        if self.hide_after_close {
+            self.hide_after_close = false;
+            app.hide_window(Window::MAIN);
+        }
+        if self.quit_requested {
+            self.quit_requested = false;
+            self.save_config();
+            app.quit();
+            return;
+        }
+        // The last window closed for good: write the config and exit.
+        if app.windows().is_empty() {
+            self.save_config();
+            app.quit();
+        }
     }
 
     fn close_requested(&mut self, _window: cpui::Window) -> bool {
+        // The config is written only when the window closes, never per change.
         self.save_config();
-        // No tray icon yet: closing ends the app even if the config asks for the tray.
-        true
+        if self.close_to_tray && self.tray.is_some() {
+            self.hide_after_close = true;
+            false
+        } else {
+            true
+        }
     }
 }
 
@@ -868,7 +986,7 @@ impl App {
                 spectrum,
                 completed: 0,
             },
-            config_dirty_since: None,
+            config_dirty: false,
             manual_lyrics_until: None,
             last_auto_lyric: None,
             lyric_scroll_ignore_until: None,
@@ -883,6 +1001,14 @@ impl App {
             persist_config: false,
             text_focused: false,
             sidebar_width: crate::theme::SIDEBAR_EXPANDED,
+            needs_repaint: false,
+            scan_started: true,
+            window_shown: true,
+            hide_after_close: false,
+            quit_requested: false,
+            tray: None,
+            tray_language: None,
+            tray_failed: true,
             config,
         }
     }

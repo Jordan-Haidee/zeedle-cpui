@@ -36,11 +36,11 @@ impl App {
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(p.text_tertiary);
                                 ui.container(Style::default().h(1).w_fill().bg(p.divider));
-                                ui.column().gap(6).children(|ui| {
+                                ui.column().w_fill().gap(6).children(|ui| {
                                     ui.text(self.t("Music directory"))
                                         .text_size(13.0)
                                         .text_color(p.text_secondary);
-                                    ui.row().gap(8).items_center().children(|ui| {
+                                    ui.row().w_fill().gap(8).items_center().children(|ui| {
                                         ui.row()
                                             .h(32)
                                             .w_fill()

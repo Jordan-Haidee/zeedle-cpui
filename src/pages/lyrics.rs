@@ -57,14 +57,14 @@ impl App {
                                 ui.row()
                                     .h(25)
                                     .w_fill()
-                                    .justify_end()
+                                    .justify_center()
                                     .items_center()
                                     .children(|ui| {
                                         ui.text(label)
                                             .text_size(14.0)
                                             .text_color(p.foreground)
                                             .w_fill()
-                                            .text_align(Align::End)
+                                            .text_align(Align::Center)
                                             .truncate();
                                     });
                             }

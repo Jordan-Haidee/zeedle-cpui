@@ -12,7 +12,7 @@ enum AboutLink {
     Github,
 }
 
-const REFERENCE_VERSION: &str = "0.3.2";
+const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 impl App {
     pub fn about_page(&mut self, ui: &mut Ui<'_>) {
@@ -60,7 +60,7 @@ impl App {
             }
 
             ui.text(format!(
-                "{} Jordan Haidee\n{} {REFERENCE_VERSION}",
+                "{} Jordan Haidee\n{} {APP_VERSION}",
                 self.t("Author:"),
                 self.t("Version:")
             ))

@@ -13,7 +13,7 @@ impl App {
         let p = self.palette(ui);
         let dark = ui.theme().is_dark();
         let follow_system = self.follow_system_theme;
-        let title = "Zeedle";
+        let title = "Zeedle CPUI";
 
         ui.row()
             .w_fill()
@@ -108,7 +108,6 @@ impl App {
                             })
                             .1;
                         if close.clicked() {
-                            self.save_config();
                             ui.request_close();
                         }
                     });

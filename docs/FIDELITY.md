@@ -19,6 +19,7 @@ how each API is written.
 | Icons | `src/components/icons.rs`, `src/assets/icons/` | The exact Lucide SVGs from `../zeedle-nsh/ui/icons`, copied unchanged and stroked through CPUI's vector painter. |
 | Strings | `src/i18n.rs` | All 72 keys of `locales/app.yml` in the six languages. |
 | Cover art | `src/assets/cover.png` | The reference cover, unchanged. |
+| System tray | `src/tray.rs` | `tray-icon` + `muda` icon and menu (Show window, Rescan songs, separator, Exit), with the same labels as `../zeedle-nsh/ui/tray.ts`. Left click shows the window. |
 
 The `base64`, `JsObject`, `PropEnum`, `Signal`, `ModuleCx` and `#[module]` glue is
 gone: CPUI has no JS bridge. Types are plain Rust structs in `src/types.rs`.
@@ -63,6 +64,9 @@ ease-out, labels fading over 120 ms), control colors transition over 120 ms,
 and everything else (song change, lyrics, cover, page content, seek) updates at
 once. `MotionEffects` turns the motion off when the theme asks for reduced
 motion; the CPUI motion duration is 0.12 s by default, as in the reference.
+The sidebar animates a 0–1 progress value and maps it to pixels: CPUI times a
+change across the whole 0–1 range, so animating the 146 px width directly took
+29 s instead of 200 ms.
 
 ## Build backend
 
@@ -76,12 +80,13 @@ LLVM backend builds and runs the same code. `rust-toolchain.toml` is unchanged.
 
 | Difference | Reason |
 | --- | --- |
-| No system tray icon. The "Keep in system tray when closing" setting is still read, saved and shown, but closing the window exits. | CPUI 0.4.1 has no tray API. Hiding the window would leave no way to bring it back. |
+| The window title and title-bar text read "Zeedle CPUI". | This is the CPUI recreation, not the NSH build. The layout and type are unchanged. |
+| The main window opens hidden and is shown once the first library scan finishes. | The scan runs on a worker thread; the window waits for it instead of appearing empty. |
+| The config is written only when the window closes (or the tray's Exit is chosen), not 250 ms after each change. | Fewer disk writes; playback position and settings are still current at close. |
+| On Linux the tray uses the pure-Rust `ksni` StatusNotifierItem backend instead of GTK/AppIndicator. | No GTK system libraries are needed; menu behavior is the same, and the desktop's tray host delivers icon clicks. |
 | The seek bar commits on release; a plain press only previews. | CPUI's canvas gives press, drag and release; the reference seeks immediately on press and on drag end. |
 | The volume slider applies the new volume while dragging. | The reference previews and applies on release. Both use the same vertical slider geometry. |
 | Long press is not app-authored; on touch screens CPUI turns a long press into a secondary click, which opens the row's context menu. | CPUI has no long-press callback. |
-| The window title and title-bar text read "Zeedle"; the About page credits CPUI. | This is the CPUI recreation, not the NSH build. The layout and type are unchanged. |
-| The About page shows the reference version 0.3.2. | It matches the reference UI; the crate itself is 0.1.0. |
 | Library scanning runs on a worker thread and the UI polls it; lyric, cover and tag reads run synchronously when a song changes. | CPUI is immediate mode with no async runtime. The scan keeps the window responsive; tag reads are short. |
 | A double click on a song row plays it, but the double-click count is supplied by the window layer. Offscreen tests can only check single clicks. | CPUI's offscreen `Input` has no click count. |
 | The metadata editor's content is ~4 px taller than the reference at 500 px height, so its bottom padding is 12 px instead of 16. | Font metrics differ slightly; the panel keeps the reference's 450 px height. |
@@ -113,7 +118,12 @@ playlist selection, icon parsing, and offscreen renders of every page in both
 themes at 900×510 and 850×500, plus sidebar states, empty/error states,
 dialogs, and pointer/keyboard interactions (sidebar navigation, sidebar
 collapse, theme toggle, seek drag, typing in search, shortcut suppression
-while editing).
+while editing). A timing test checks that the sidebar slide settles within its
+200 ms instead of the 29 s a raw pixel animation would take.
 
 Screenshots are written to `target/screenshots/` by the render tests and are
 never committed. `cargo run` is left to the user: it opens a window.
+
+The tray icon and the delayed window show need a running event loop and
+`AppControl`, which an offscreen target has not; they are compile-checked here
+and exercised when the user runs the app.

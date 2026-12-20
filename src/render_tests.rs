@@ -121,6 +121,25 @@ fn renders_more_states() {
 }
 
 #[test]
+fn sidebar_animation_settles_within_its_200ms() {
+    let mut app = App::fixture();
+    app.sidebar_expanded = false;
+    let mut target = Offscreen::new(900.0, 510.0, 1.0).unwrap();
+    let mut context = Context::new(cpui_theme(Palette::light(), false));
+    // Eight frames of 30 ms cover the 200 ms slide with room to spare.
+    for _ in 0..8 {
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        context.frame(&mut target, &mut app);
+    }
+    let collapsed = crate::theme::SIDEBAR_COLLAPSED;
+    assert!(
+        (app.sidebar_width - collapsed).abs() < 0.5,
+        "sidebar width {} did not settle at {collapsed}",
+        app.sidebar_width
+    );
+}
+
+#[test]
 fn renders_sidebar_states() {
     let mut expanded = App::fixture();
     expanded.sidebar_expanded = true;

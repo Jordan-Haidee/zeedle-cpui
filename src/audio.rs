@@ -12,6 +12,7 @@ use std::{
 
 use crate::spectrum::{SpectrumChunk, TapSource, default_spectrum, try_start_spectrum_worker};
 use crate::types::PlaybackState;
+use cpui::Waker;
 use rodio::{Decoder, DeviceSinkBuilder, Player, Source};
 
 enum Command {
@@ -29,6 +30,8 @@ struct Backend {
     state: Arc<Mutex<PlaybackState>>,
     spectrum: Arc<Mutex<Vec<f32>>>,
     spectrum_enabled: Arc<AtomicBool>,
+    /// The app's waker, so the player panel redraws when the worker's state changes.
+    waker: Arc<Mutex<Option<Waker>>>,
 }
 
 static BACKEND: OnceLock<Backend> = OnceLock::new();
@@ -48,12 +51,14 @@ fn backend() -> &'static Backend {
         }));
         let spectrum = Arc::new(Mutex::new(default_spectrum()));
         let spectrum_enabled = Arc::new(AtomicBool::new(true));
+        let waker: Arc<Mutex<Option<Waker>>> = Arc::new(Mutex::new(None));
         #[cfg(not(target_arch = "wasm32"))]
         {
             let (fft_tx, fft_rx) = mpsc::sync_channel::<SpectrumChunk>(4);
             try_start_spectrum_worker(fft_rx, Arc::clone(&spectrum), Arc::clone(&spectrum_enabled));
             let thread_state = Arc::clone(&state);
             let thread_spectrum_enabled = Arc::clone(&spectrum_enabled);
+            let thread_waker = Arc::clone(&waker);
             thread::Builder::new()
                 .name("zeedle-audio".into())
                 .spawn(move || {
@@ -77,6 +82,7 @@ fn backend() -> &'static Backend {
                     let mut counted_end = false;
 
                     loop {
+                        let mut changed = false;
                         match rx.recv_timeout(Duration::from_millis(60)) {
                             Ok(Command::Load(path, autoplay)) => {
                                 log::info!("loading audio file: {}", path.display());
@@ -113,6 +119,7 @@ fn backend() -> &'static Backend {
                                         state.duration = active_duration;
                                         state.paused = !autoplay;
                                         state.error.clear();
+                                        changed = true;
                                     }
                                     (_, Err(error)) => {
                                         log::error!("failed to load {}: {error}", path.display());
@@ -134,6 +141,7 @@ fn backend() -> &'static Backend {
                                 };
                                 thread_state.lock().unwrap().paused = actual;
                                 let _ = reply.send(actual);
+                                changed = true;
                             }
                             Ok(Command::Toggle) => {
                                 if let Some(player) = player.as_ref() {
@@ -156,6 +164,7 @@ fn backend() -> &'static Backend {
                                 state.position = 0.0;
                                 state.duration = 0.0;
                                 state.paused = true;
+                                changed = true;
                             }
                             Ok(Command::Seek(seconds)) => {
                                 if let Some(player) = player.as_ref() {
@@ -166,6 +175,7 @@ fn backend() -> &'static Backend {
                                             log::error!("failed to seek to {seconds}s: {error}");
                                             thread_state.lock().unwrap().error = error.to_string();
                                         }
+                                        changed = true;
                                     }
                                 }
                             }
@@ -182,6 +192,7 @@ fn backend() -> &'static Backend {
                         if last_update.elapsed() >= Duration::from_millis(80) {
                             if let Some(player) = player.as_ref() {
                                 let mut state = thread_state.lock().unwrap();
+                                let before = (state.position, state.paused, state.completed);
                                 if !player.empty() {
                                     state.position = player.get_pos().as_secs_f32();
                                     state.paused = player.is_paused();
@@ -193,8 +204,18 @@ fn backend() -> &'static Backend {
                                         state.completed = state.completed.wrapping_add(1);
                                     }
                                 }
+                                changed |=
+                                    before != (state.position, state.paused, state.completed);
                             }
                             last_update = Instant::now();
+                        }
+                        // Redraw the player panel only when it has something new to show:
+                        // the position, the pause state or a finished track.
+                        if changed {
+                            let waker = thread_waker.lock().unwrap().clone();
+                            if let Some(waker) = waker {
+                                waker.wake();
+                            }
                         }
                     }
                 })
@@ -207,8 +228,15 @@ fn backend() -> &'static Backend {
             state,
             spectrum,
             spectrum_enabled,
+            waker,
         }
     })
+}
+
+/// Hands the audio worker the app's waker, so it can redraw the player panel
+/// when the position, pause state or finished track changes.
+pub(crate) fn set_waker(waker: Waker) {
+    *backend().waker.lock().unwrap() = Some(waker);
 }
 
 pub fn set_paused(paused: bool) -> bool {

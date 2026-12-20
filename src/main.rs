@@ -12,6 +12,7 @@ mod pages;
 mod render_tests;
 mod spectrum;
 mod theme;
+mod tray;
 mod types;
 
 use cpui::{Appearance, Options};
@@ -36,7 +37,10 @@ fn main() -> Result<(), cpui::Error> {
     } else {
         Appearance::Dark
     };
-    let mut options = Options::new("Zeedle")
+    // The window stays hidden until the first library scan has finished; the
+    // app shows it from `update` once the songs are in.
+    let mut options = Options::new("Zeedle CPUI")
+        .visible(false)
         .size(900, 510)
         .min_size(850, 500)
         .centered()
