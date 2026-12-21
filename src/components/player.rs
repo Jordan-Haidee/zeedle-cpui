@@ -5,7 +5,7 @@ use cpui::{Font, Rect, Sizing, Style, Ui};
 use crate::{
     app::App,
     components::{Lucide, lucide, time_label},
-    theme::{PLAYER_CONTROLS_HEIGHT, PLAYER_HEIGHT},
+    theme::{PLAYER_CONTROLS_HEIGHT, PLAYER_HEIGHT, SEEK_THUMB_SIZE},
     types::PlayMode,
 };
 
@@ -39,10 +39,22 @@ impl App {
         let position = self.position();
         let duration = self.duration();
         let preview = self.seek_preview;
+        let thumb = SEEK_THUMB_SIZE;
+        let radius = thumb / 2.0;
         ui.container(Style::default().mx(10).h(4).w_fill().bg(p.track))
             .children(|ui| {
+                // The canvas overhangs the rail by the thumb radius on each
+                // side, so the thumb stays whole with its centre on either end
+                // of the rail (as in the reference slider) and the filled range
+                // can end exactly at that centre.
                 let response = ui
-                    .container(Style::default().absolute().inset_y(-8).w_fill())
+                    .container(
+                        Style::default()
+                            .absolute()
+                            .inset_y(-8)
+                            .left(-radius)
+                            .right(-radius),
+                    )
                     .children(|ui| {
                         ui.canvas(Sizing::FILL, 20)
                             .track_pointer()
@@ -51,28 +63,37 @@ impl App {
                             .paint(|painter| {
                                 let (width, height) = painter.size();
                                 let center = height / 2.0;
+                                let rail_left = radius;
                                 let progress = if duration > 0.0 {
                                     (position / duration).clamp(0.0, 1.0)
                                 } else {
                                     0.0
                                 };
-                                painter.rect(Rect::new(0.0, center - 2.0, width, 4.0), p.track);
+                                // One whole-pixel x for the range end and both
+                                // circles: they cannot drift apart, and the moving
+                                // thumb stays crisp instead of shimmering on a
+                                // half pixel.
+                                let x = seek_thumb_x(width, progress).round();
                                 if progress > 0.0 {
                                     painter.rect(
-                                        Rect::new(0.0, center - 1.5, width * progress, 3.0),
+                                        Rect::new(rail_left, center - 1.5, x - rail_left, 3.0),
                                         p.primary,
                                     );
                                 }
-                                let x = (progress * width).clamp(10.0, (width - 10.0).max(10.0));
+                                // The core first, the ring over its edge: both
+                                // visible edges then come from one stroked
+                                // circle, so at fractional scales they cannot
+                                // round to different sides of the centre.
                                 painter.rounded(
-                                    Rect::new(x - 10.0, center - 10.0, 20.0, 20.0),
-                                    10.0,
-                                    p.track_thumb_border,
-                                );
-                                painter.rounded(
-                                    Rect::new(x - 7.0, center - 7.0, 14.0, 14.0),
-                                    7.0,
+                                    Rect::new(x - 7.5, center - 7.5, 15.0, 15.0),
+                                    7.5,
                                     p.primary,
+                                );
+                                painter.circle(
+                                    (x, center),
+                                    radius - 1.5,
+                                    3.0,
+                                    p.track_thumb_border,
                                 );
                                 if let Some(preview) = preview {
                                     let label = time_label(preview);
@@ -102,7 +123,7 @@ impl App {
                     && let Some((x, _)) = pointer
                 {
                     let rect = response.rect();
-                    let fraction = ((x - rect.x) / rect.w.max(1.0)).clamp(0.0, 1.0);
+                    let fraction = seek_fraction(x - rect.x, rect.w);
                     self.seek_preview = Some(fraction * duration);
                 }
                 if response.released()
@@ -420,6 +441,38 @@ impl App {
                 crate::audio::set_volume(next);
             }
             self.touch_config();
+        }
+    }
+}
+
+/// The x of the seek thumb's centre in the seek canvas. The rail is inset by
+/// the thumb radius at both ends so the thumb stays whole there, and the
+/// filled range ends at this same x.
+fn seek_thumb_x(width: f32, progress: f32) -> f32 {
+    SEEK_THUMB_SIZE / 2.0 + (width - SEEK_THUMB_SIZE).max(0.0) * progress.clamp(0.0, 1.0)
+}
+
+/// The progress under `x`, the inverse of [`seek_thumb_x`].
+fn seek_fraction(x: f32, width: f32) -> f32 {
+    ((x - SEEK_THUMB_SIZE / 2.0) / (width - SEEK_THUMB_SIZE).max(1.0)).clamp(0.0, 1.0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{SEEK_THUMB_SIZE, seek_fraction, seek_thumb_x};
+
+    #[test]
+    fn the_seek_range_and_thumb_share_one_x() {
+        let width = 700.0;
+        let radius = SEEK_THUMB_SIZE / 2.0;
+        // At either end the thumb is centred on the rail end, not 10 px in.
+        assert_eq!(seek_thumb_x(width, 0.0), radius);
+        assert_eq!(seek_thumb_x(width, 1.0), width - radius);
+        for progress in [0.0, 0.02, 0.196, 0.5, 0.98, 1.0] {
+            let x = seek_thumb_x(width, progress);
+            // Pressing the thumb's centre reads back the same progress, so
+            // the pointer, the range and the thumb all agree.
+            assert!((seek_fraction(x, width) - progress).abs() < 1e-4);
         }
     }
 }

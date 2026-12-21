@@ -8,7 +8,7 @@ use image::RgbaImage;
 
 use crate::{
     app::{App, EditState, load_editor},
-    theme::{Palette, cpui_theme},
+    theme::{PLAYER_HEIGHT, Palette, cpui_theme},
     types::Page,
 };
 
@@ -443,4 +443,50 @@ fn single_clicking_a_song_does_not_play_it() {
         app.current.as_ref().map(|song| song.song_name.as_str()),
         Some("Aurora")
     );
+}
+
+#[test]
+fn the_seek_thumb_ring_and_core_share_one_centre() {
+    let palette = Palette::light();
+    let near = |pixel: u32, color: cpui::Color| {
+        let channel = |shift: u32| ((pixel >> shift) & 0xff) as f32 / 255.0;
+        let (r, g, b) = (channel(16), channel(8), channel(0));
+        (r - color.r).abs() + (g - color.g).abs() + (b - color.b).abs() < 0.05
+    };
+    for fraction in [0.123f32, 0.456, 0.789] {
+        let mut app = App::fixture();
+        app.playback.position = fraction * app.playback.duration;
+        let mut target = Offscreen::new(900.0, 510.0, 1.0).unwrap();
+        let mut context = Context::new(cpui_theme(Palette::light(), false));
+        for _ in 0..3 {
+            context.frame(&mut target, &mut app);
+        }
+        let snapshot = target.snapshot();
+        // Six pixels above the seek row's centre only the 20 px thumb is
+        // drawn: the range line is 3 px tall. The row is the top 4 px of the
+        // player panel, which ends the 510 px window.
+        let y = (510.0 - PLAYER_HEIGHT + 2.0 - 6.0) as usize;
+        let mut core = Vec::new();
+        let mut ring = Vec::new();
+        // Right of the sidebar: the seek canvas can reach the pane edge.
+        for x in 200..snapshot.width as usize {
+            let pixel = snapshot.pixels[y * snapshot.width as usize + x];
+            if near(pixel, palette.primary) {
+                core.push(x);
+            } else if near(pixel, palette.track_thumb_border) {
+                ring.push(x);
+            }
+        }
+        let middle = |xs: &[usize]| (xs[0] + xs[xs.len() - 1]) as f32 / 2.0;
+        assert!(
+            core.len() > 4 && ring.len() > 4,
+            "at {fraction}: {core:?} {ring:?}"
+        );
+        assert!(
+            (middle(&core) - middle(&ring)).abs() <= 0.5,
+            "at {fraction}: core {}, ring {}",
+            middle(&core),
+            middle(&ring)
+        );
+    }
 }

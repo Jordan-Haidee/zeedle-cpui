@@ -220,6 +220,9 @@ pub const PLAYER_CONTROLS_HEIGHT: f32 = 68.0;
 pub const SONG_ROW_HEIGHT: f32 = 30.0;
 pub const LYRIC_ROW_HEIGHT: f32 = 40.0;
 pub const CONTENT_CORNER_RADIUS: f32 = 10.0;
+/// Diameter of the seek bar's thumb: the radius is how far its centre can sit
+/// past either end of the rail.
+pub const SEEK_THUMB_SIZE: f32 = 20.0;
 pub const RADIUS_CONTROL: f32 = 4.0;
 
 /// Color transitions of controls: 120 ms, as the reference's `duration-120`.
