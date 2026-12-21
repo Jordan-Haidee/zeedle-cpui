@@ -1,0 +1,183 @@
+name: Release
+
+# cargo-packager release pipeline. Runs on every pushed version tag (v*):
+# builds the release binary for x64 and arm64 on Windows, macOS and Linux and
+# packages each with cargo-packager, then publishes a GitHub Release whose
+# assets are the packages plus SHA256SUMS:
+#
+#   Windows  .exe (nsis) + .msi (wix)
+#   macOS    .app (app, shipped zipped) + .dmg (dmg)
+#   Linux    .deb (deb) + .AppImage (appimage)
+#
+# `workflow_dispatch` runs the full packaging matrix as a dry run (artifacts
+# only, no release is created) — use it to test this workflow without a tag.
+#
+# Toolchain note: same pinned nightly as ci.yml, installed with a minimal
+# profile via `rustup override` so the cranelift-preview component listed in
+# rust-toolchain.toml (unavailable for some ARM hosts, and unused by the
+# release profile) is not required on CI runners.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+concurrency:
+  group: release-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  PACKAGER_VERSION: "0.11.8"
+
+jobs:
+  package:
+    name: package · ${{ matrix.label }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: windows-x64
+            runner: windows-latest
+            target: x86_64-pc-windows-msvc
+            formats: nsis,wix
+          - label: windows-arm64
+            runner: windows-11-arm
+            target: aarch64-pc-windows-msvc
+            formats: nsis,wix
+          # No Intel Mac runner exists anymore; macos-latest (Apple Silicon)
+          # cross-builds the x86_64 binary, which cargo-packager then bundles.
+          - label: macos-x64
+            runner: macos-latest
+            target: x86_64-apple-darwin
+            formats: app,dmg
+          - label: macos-arm64
+            runner: macos-latest
+            target: aarch64-apple-darwin
+            formats: app,dmg
+          - label: linux-x64
+            runner: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            formats: deb,appimage
+          - label: linux-arm64
+            runner: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+            formats: deb,appimage
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install pinned Rust toolchain
+        run: |
+          rustup toolchain install nightly-2026-12-08 --profile minimal
+          rustup override set nightly-2026-12-08
+          rustup target add ${{ matrix.target }}
+
+      # CPUI links ALSA (rodio/cpal) and queries fontconfig at build time.
+      - name: Install Linux deps
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libasound2-dev libfontconfig-dev pkg-config
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: release-${{ matrix.label }}
+          cache-bin: "false"
+
+      # cargo-packager fetches the WiX / NSIS / linuxdeploy toolchains itself
+      # at packaging time, so no per-platform tool installs are needed here.
+      - name: Install cargo-packager
+        shell: bash
+        run: |
+          cargo install cargo-binstall --locked || true
+          if command -v cargo-binstall >/dev/null 2>&1; then
+            cargo binstall --no-confirm --locked "cargo-packager@${PACKAGER_VERSION}" || true
+          fi
+          command -v cargo-packager >/dev/null \
+            || cargo install cargo-packager --locked --version "${PACKAGER_VERSION}"
+          cargo packager --version
+
+      - name: Build release binary
+        run: cargo build --locked --release --target ${{ matrix.target }}
+
+      - name: Package (${{ matrix.formats }})
+        shell: bash
+        env:
+          # linuxdeploy (AppImage) cannot mount FUSE on CI runners; extracting
+          # the AppImage tools instead is the supported workaround.
+          APPIMAGE_EXTRACT_AND_RUN: "1"
+        run: |
+          cargo packager --release --target ${{ matrix.target }} \
+            --formats ${{ matrix.formats }} --out-dir dist
+          ls -la dist
+
+      # GitHub Release assets must be files; ship the .app bundle zipped with
+      # ditto so bundle structure/metadata survive the round trip.
+      - name: Zip macOS .app bundle
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          shopt -s nullglob
+          for app in dist/*.app; do
+            ditto -c -k --keepParent "$app" "${app%.app}.zip"
+            rm -rf "$app"
+          done
+          ls -la dist
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: zeedle-cpui-${{ matrix.label }}
+          path: |
+            dist/*.exe
+            dist/*.msi
+            dist/*.dmg
+            dist/*.zip
+            dist/*.deb
+            dist/*.AppImage
+          if-no-files-found: error
+
+  release:
+    name: publish GitHub Release
+    needs: package
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    # Only a real version tag publishes; workflow_dispatch stops at artifacts.
+    if: startsWith(github.ref, 'refs/tags/v')
+    steps:
+      - uses: actions/checkout@v4
+
+      # Fail loudly if the tag and the crate version disagree (v0.1.0 ⇔ 0.1.0).
+      - name: Check tag matches crate version
+        run: |
+          TAG="${GITHUB_REF_NAME#v}"
+          VER=$(cargo metadata --no-deps --format-version 1 \
+            | jq -r '.packages[] | select(.name=="zeedle-cpui") | .version')
+          echo "tag=$TAG crate=$VER"
+          [ "$TAG" = "$VER" ] || { echo "::error::tag $TAG != crate version $VER"; exit 1; }
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS
+        run: |
+          cd artifacts
+          sha256sum -- * > SHA256SUMS
+          cat SHA256SUMS
+
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: artifacts/*
+          fail_on_unmatched_files: true
+          generate_release_notes: true
+          prerelease: ${{ contains(github.ref_name, '-') }}

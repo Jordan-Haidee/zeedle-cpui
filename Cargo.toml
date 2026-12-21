@@ -43,3 +43,23 @@ muda = "0.22"
 [target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
 tray-icon = { version = "0.28", default-features = false, features = ["ksni"] }
 muda = { version = "0.22", default-features = false, features = ["snapshot"] }
+
+# cargo-packager configuration (https://docs.crabnebula.dev/packager/).
+# The packager version itself is pinned in .github/workflows/release.yml.
+# `version`, `product-name` fallbacks and the binary list are auto-detected
+# from this manifest when unset; the binary is spelled out so `--target`
+# cross builds (macOS x86_64 from an ARM runner) resolve unambiguously.
+[package.metadata.packager]
+product-name = "Zeedle CPUI"
+identifier = "dev.zeedle.music-player"
+description = "Zeedle music player, rebuilt with CPUI"
+authors = ["Jordan-Haidee"]
+publisher = "Jordan-Haidee"
+homepage = "https://github.com/Jordan-Haidee/zeedle-cpui"
+icons = ["src/assets/icon.png", "src/assets/icon.ico", "src/assets/icon.icns"]
+binaries = [{ path = "zeedle-cpui", main = true }]
+
+[package.metadata.packager.deb]
+# CPUI/rodio dlopen or link system ALSA + fontconfig at runtime.
+depends = ["libasound2t64 | libasound2", "libfontconfig1"]
+section = "sound"
