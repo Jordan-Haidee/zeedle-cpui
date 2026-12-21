@@ -90,7 +90,8 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            libasound2-dev libfontconfig-dev libxkbcommon-x11-0 pkg-config xvfb
+            libasound2-dev libfontconfig-dev libxkbcommon-x11-0 pkg-config xvfb mold
+          mold --version
 
       # cache-bin caches ~/.cargo/bin, which includes the cargo-packager
       # binary installed below: after the first build, installs are a cache
