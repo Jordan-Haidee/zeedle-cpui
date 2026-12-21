@@ -76,13 +76,14 @@ jobs:
           rustup override set nightly-2026-12-08
           rustup target add ${{ matrix.target }}
 
-      # CPUI links ALSA (rodio/cpal) and queries fontconfig at build time.
+      # CPUI links ALSA (rodio/cpal) and queries fontconfig at build time;
+      # xvfb gives the smoke-launch step a virtual display to open a window on.
       - name: Install Linux deps
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            libasound2-dev libfontconfig-dev pkg-config
+            libasound2-dev libfontconfig-dev pkg-config xvfb
 
       - uses: Swatinem/rust-cache@v2
         with:
@@ -104,6 +105,62 @@ jobs:
 
       - name: Build release binary
         run: cargo build --locked --release --target ${{ matrix.target }}
+
+      # The macOS x86_64 binary is built on an Apple Silicon runner; Rosetta
+      # lets the smoke-launch step execute it natively enough to prove it runs.
+      - name: Install Rosetta (macOS x86_64 smoke launch)
+        if: matrix.target == 'x86_64-apple-darwin'
+        run: softwareupdate --install-rosetta --agree-to-license
+
+      # Gate packaging on a real launch: start the freshly built binary on
+      # this platform/arch, require it to stay alive for 15s (the GUI event
+      # loop never exits on its own), then stop it. An early exit — missing
+      # DLL, bad CPU type, display/audio init crash — fails the job here,
+      # before cargo-packager ever sees the binary.
+      - name: Smoke launch (Linux / macOS)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          BIN="target/${{ matrix.target }}/release/zeedle-cpui"
+          [ -x "$BIN" ] || { echo "::error::binary missing: $BIN"; ls -la target/${{ matrix.target }}/release/ | head -20; exit 1; }
+          file "$BIN" || true
+          rm -f smoke.log
+          if [ "${{ runner.os }}" = "Linux" ]; then
+            xvfb-run -a --server-args="-screen 0 1280x720x24" "$BIN" >smoke.log 2>&1 &
+          elif [ "${{ matrix.target }}" = "x86_64-apple-darwin" ]; then
+            arch -x86_64 "$BIN" >smoke.log 2>&1 &
+          else
+            "$BIN" >smoke.log 2>&1 &
+          fi
+          PID=$!
+          for i in $(seq 1 15); do
+            kill -0 $PID 2>/dev/null || { echo "::error::app exited during startup smoke test"; cat smoke.log; exit 1; }
+            sleep 1
+          done
+          echo "smoke ok: app still running after 15s"
+          kill $PID 2>/dev/null || true
+          sleep 1
+          pkill -f zeedle-cpui 2>/dev/null || true
+          wait $PID 2>/dev/null || true
+          echo "--- app output ---"; cat smoke.log || true
+
+      - name: Smoke launch (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $bin = "target/${{ matrix.target }}/release/zeedle-cpui.exe"
+          if (-not (Test-Path $bin)) { Write-Error "binary missing: $bin"; exit 1 }
+          $p = Start-Process -FilePath $bin -PassThru `
+            -RedirectStandardOutput smoke.log -RedirectStandardError smoke.err.log
+          Start-Sleep -Seconds 15
+          if ($p.HasExited) {
+            Write-Error "app exited during startup smoke test (exit code $($p.ExitCode))"
+            if (Test-Path smoke.log) { Get-Content smoke.log }
+            if (Test-Path smoke.err.log) { Get-Content smoke.err.log }
+            exit 1
+          }
+          Write-Output "smoke ok: app still running after 15s"
+          Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
 
       - name: Package (${{ matrix.formats }})
         shell: bash
