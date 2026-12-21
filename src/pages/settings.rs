@@ -57,11 +57,16 @@ impl App {
                                                     .truncate()
                                                     .w_fill();
                                             });
+                                        // `button` sits within a couple of shades of
+                                        // the `panel` card in both themes, so give
+                                        // Browse a 1 px `input-border` edge to set
+                                        // it apart without changing its fill.
                                         let browse = ui
                                             .row()
                                             .h(32)
                                             .px(12)
                                             .rounded(4)
+                                            .border(1, p.input_border)
                                             .bg(p.button)
                                             .justify_center()
                                             .items_center()

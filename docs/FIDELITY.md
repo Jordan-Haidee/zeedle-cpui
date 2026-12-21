@@ -92,6 +92,7 @@ LLVM backend builds and runs the same code. `rust-toolchain.toml` is unchanged.
 | Library scanning runs on a worker thread and the UI polls it; lyric, cover and tag reads run synchronously when a song changes. | CPUI is immediate mode with no async runtime. The scan keeps the window responsive; tag reads are short. |
 | A double click on a song row plays it, but the double-click count is supplied by the window layer. Offscreen tests can only check single clicks. | CPUI's offscreen `Input` has no click count. |
 | The metadata editor's content is ~4 px taller than the reference at 500 px height, so its bottom padding is 12 px instead of 16. | Font metrics differ slightly; the panel keeps the reference's 450 px height. |
+| The Settings Browse button carries a 1 px `input-border` edge the reference does not have. | Deliberate, requested deviation: the `button` token sits within a couple of shades of the `panel` card in both themes, so the edge sets the button apart without changing its fill. |
 | Menu items have no icons. | CPUI menus show built-in icons only and the reference context menu has none. |
 | `repeat-2` is used for recursive mode, `repeat` for in-order and primary-colored for both. | Same as the reference. |
 | The spectrum is analysed at most every 80 ms, once per player-panel redraw, instead of for every 256-sample window. | The bars cannot be seen faster than the panel redraws; nsh ran an FFT per window (about 172 a second at 44.1 kHz) and most of them were never displayed. The FFT size, window function and 48 bars are unchanged. |

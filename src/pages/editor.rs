@@ -263,7 +263,9 @@ impl App {
                     }
                     ui.spacer();
                     ui.container(Style::default().h(1).w_fill().bg(p.divider));
-                    ui.row().justify_end().gap(8).children(|ui| {
+                    // w_fill so justify_end reaches the dialog's right edge:
+                    // a shrink-wrapped row hugs its buttons at the left.
+                    ui.row().w_fill().justify_end().gap(8).children(|ui| {
                         let cancel = ui
                             .row()
                             .h(32)
@@ -286,7 +288,8 @@ impl App {
                         let save = ui
                             .row()
                             .h(32)
-                            .w(53)
+                            // NSH `w-13.75` = 55 px (Cancel is `w-17` = 68).
+                            .w(55)
                             .rounded(4)
                             .bg(p.button)
                             .justify_center()
@@ -380,7 +383,7 @@ impl App {
                         .text_color(p.text_secondary)
                         .line_clamp(2)
                         .w_fill();
-                    ui.row().justify_end().gap(8).mt(5).children(|ui| {
+                    ui.row().w_fill().justify_end().gap(8).mt(5).children(|ui| {
                         let cancel = ui
                             .row()
                             .px(13)
