@@ -414,6 +414,9 @@ impl App {
         self.current = Some(song.clone());
         self.last_auto_lyric = None;
         self.seek_preview = Some(0.0);
+        // The preview must be able to clear itself: without a timestamp the
+        // worker's position below would never replace it, freezing the bar at 0.
+        self.seek_preview_at = Some(Instant::now());
         self.page_error.clear();
         if add_history {
             self.history
@@ -577,18 +580,20 @@ impl App {
 
     /// Reads the worker once per frame and carries out what changed.
     pub fn poll_playback(&mut self) {
-        if !self.audio_enabled {
-            return;
+        if self.audio_enabled {
+            self.playback = audio::snapshot();
         }
-        self.playback = audio::snapshot();
-        if let Some(at) = self.seek_preview_at
-            && (self
-                .seek_preview
-                .is_some_and(|target| (self.playback.position - target).abs() <= 0.5)
-                || at.elapsed() > Duration::from_millis(1500))
+        if let Some(target) = self.seek_preview
+            && ((self.playback.position - target).abs() <= 0.5
+                || self
+                    .seek_preview_at
+                    .is_some_and(|at| at.elapsed() > Duration::from_millis(1500)))
         {
             self.seek_preview = None;
             self.seek_preview_at = None;
+        }
+        if !self.audio_enabled {
+            return;
         }
         match self.completed_tracks {
             None => self.completed_tracks = Some(self.playback.completed),

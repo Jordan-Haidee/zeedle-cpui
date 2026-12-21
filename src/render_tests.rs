@@ -121,6 +121,74 @@ fn renders_more_states() {
 }
 
 #[test]
+fn renders_volume_slider_hovered() {
+    let mut app = App::fixture();
+    app.volume = 1.0;
+    app.light_ui = true;
+    app.follow_system_theme = false;
+    let mut target = Offscreen::new(900.0, 510.0, 1.0).unwrap();
+    let mut context = Context::new(cpui_theme(Palette::light(), false));
+    for _ in 0..3 {
+        context.frame(&mut target, &mut app);
+    }
+    context.input.pointer = Some((860.0, 470.0));
+    context.frame(&mut target, &mut app);
+    context.frame(&mut target, &mut app);
+    save_png(target.snapshot(), "gallery-volume-hover.png");
+}
+
+#[test]
+fn a_new_song_clears_its_seek_preview() {
+    let mut app = App::fixture();
+    app.play_song(app.songs[1].clone(), true);
+    assert!(app.seek_preview.is_some());
+    assert!(
+        app.seek_preview_at.is_some(),
+        "a preview without a timestamp never clears"
+    );
+    // A seek the worker never confirms clears after 1.5 s.
+    app.seek_preview_at = Some(std::time::Instant::now() - std::time::Duration::from_secs(2));
+    let mut target = Offscreen::new(900.0, 510.0, 1.0).unwrap();
+    let mut context = Context::new(cpui_theme(Palette::light(), false));
+    context.frame(&mut target, &mut app);
+    assert_eq!(app.seek_preview, None);
+}
+
+#[test]
+fn volume_slider_shows_and_drags() {
+    let mut app = App::fixture();
+    assert_eq!(app.volume, 0.7);
+    let mut target = Offscreen::new(900.0, 510.0, 1.0).unwrap();
+    let mut context = Context::new(cpui_theme(Palette::light(), false));
+    for _ in 0..3 {
+        context.frame(&mut target, &mut app);
+    }
+    // Hover the volume column, then the slider beside the icon. The slider is
+    // only drawn while the column is hovered, so the pointer must not leave it.
+    context.input.pointer = Some((860.0, 470.0));
+    context.frame(&mut target, &mut app);
+    context.frame(&mut target, &mut app);
+    context.input.pointer = Some((888.0, 470.0));
+    context.frame(&mut target, &mut app);
+    // Press and drag up: the top of the 30 px slider is volume 1.
+    context.input.pressed = true;
+    context.input.down = true;
+    context.frame(&mut target, &mut app);
+    context.input.pointer = Some((888.0, 460.0));
+    context.frame(&mut target, &mut app);
+    context.frame(&mut target, &mut app);
+    context.input.pressed = false;
+    context.input.released = true;
+    context.input.down = false;
+    context.frame(&mut target, &mut app);
+    assert!(
+        app.volume > 0.95,
+        "volume {} after dragging to the top",
+        app.volume
+    );
+}
+
+#[test]
 fn sidebar_animation_settles_within_its_200ms() {
     let mut app = App::fixture();
     app.sidebar_expanded = false;

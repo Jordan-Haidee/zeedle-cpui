@@ -84,6 +84,8 @@ LLVM backend builds and runs the same code. `rust-toolchain.toml` is unchanged.
 | The main window opens hidden and is shown once the first library scan finishes. | The scan runs on a worker thread; the window waits for it instead of appearing empty. |
 | The config is written only when the window closes (or the tray's Exit is chosen), not 250 ms after each change. | Fewer disk writes; playback position and settings are still current at close. |
 | On Linux the tray uses the pure-Rust `ksni` StatusNotifierItem backend instead of GTK/AppIndicator. | No GTK system libraries are needed; menu behavior is the same, and the desktop's tray host delivers icon clicks. |
+| The player cover is nudged 6 px right, so it starts at or just right of the seek track. | In the reference the 40 px cover, centered in a 7% column, hangs a few pixels past the track's 10 px inset. |
+| The volume slider is 30 px tall and vertically centered, and its thumb stays inside the track at both ends. | Keeps it clear of the panel edges; the reference's 40 px slider lets the thumb clip at volume 0 and 1. |
 | The seek bar commits on release; a plain press only previews. | CPUI's canvas gives press, drag and release; the reference seeks immediately on press and on drag end. |
 | The volume slider applies the new volume while dragging. | The reference previews and applies on release. Both use the same vertical slider geometry. |
 | Long press is not app-authored; on touch screens CPUI turns a long press into a secondary click, which opens the row's context menu. | CPUI has no long-press callback. |

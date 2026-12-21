@@ -131,12 +131,20 @@ impl App {
                     .h_fill()
                     .justify_center()
                     .children(|ui| {
-                        ui.container(Style::default().size(40, 40).rounded(4).overflow_hidden())
-                            .children(|ui| {
-                                if let Some(art) = &art {
-                                    ui.image(art).size(40, 40);
-                                }
-                            });
+                        ui.container(
+                            Style::default()
+                                .size(40, 40)
+                                // The seek track starts 10 px in; keep the cover on or
+                                // right of that edge instead of hanging past it.
+                                .ml(6)
+                                .rounded(4)
+                                .overflow_hidden(),
+                        )
+                        .children(|ui| {
+                            if let Some(art) = &art {
+                                ui.image(art).size(40, 40);
+                            }
+                        });
                     });
                 ui.row()
                     .w(Sizing::Percent(0.8))
@@ -326,38 +334,52 @@ impl App {
             let hovered = ui.local("volume-hover", || false);
             let dragging = ui.local("volume-dragging", || false);
             let mut next_dragging = dragging;
+            // The whole 10% column is the hover area, as in the reference: the
+            // slider sits beside the icon, and moving onto it must not hide it.
             let response = ui
                 .row()
                 .w_fill()
                 .h_fill()
                 .justify_center()
                 .children_with_response(|ui| {
+                    ui.row()
+                        .size(30, 28)
+                        .justify_center()
+                        .items_center()
+                        .children(|ui| {
+                            lucide(
+                                ui,
+                                Lucide::Volume2,
+                                20.0,
+                                if hovered { p.primary } else { p.text_secondary },
+                            );
+                        });
+                    // Drawn after the icon so the slider is on top of it and
+                    // gets the pointer where they overlap.
                     if hovered || dragging {
                         let slider = ui
-                            .container(Style::default().absolute().right(2).top(14).w(20).h(40))
+                            .container(Style::default().absolute().right(2).top(19).w(20).h(30))
                             .children(|ui| {
-                                ui.canvas(20, 40)
+                                ui.canvas(20, 30)
                                     .track_pointer()
                                     .aria_role(cpui::accesskit::Role::Slider)
                                     .aria_label(self.t("Volume"))
                                     .paint(|painter| {
                                         let (_, height) = painter.size();
+                                        // Keep the 10 px thumb inside the track at both ends;
+                                        // centered on the edge it would be half clipped.
+                                        let thumb_y =
+                                            5.0 + (height - 10.0).max(0.0) * (1.0 - volume);
                                         painter.rounded(
                                             Rect::new(8.0, 0.0, 4.0, height),
                                             2.0,
                                             p.track,
                                         );
                                         painter.rounded(
-                                            Rect::new(
-                                                8.0,
-                                                height * (1.0 - volume),
-                                                4.0,
-                                                height * volume,
-                                            ),
+                                            Rect::new(8.0, thumb_y, 4.0, height - thumb_y),
                                             2.0,
                                             p.primary,
                                         );
-                                        let thumb_y = height * (1.0 - volume);
                                         painter.rounded(
                                             Rect::new(5.0, thumb_y - 5.0, 10.0, 10.0),
                                             5.0,
@@ -382,18 +404,6 @@ impl App {
                             next_dragging = false;
                         }
                     }
-                    ui.row()
-                        .size(30, 28)
-                        .justify_center()
-                        .items_center()
-                        .children(|ui| {
-                            lucide(
-                                ui,
-                                Lucide::Volume2,
-                                20.0,
-                                if hovered { p.primary } else { p.text_secondary },
-                            );
-                        });
                 })
                 .1;
             ui.local_mut(
