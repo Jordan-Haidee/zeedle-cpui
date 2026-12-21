@@ -81,13 +81,6 @@ impl Config {
         }
     }
 
-    pub fn save(&self) -> std::io::Result<()> {
-        let path = Self::path();
-        self.save_at(&path)?;
-        log::info!("saved config to {}", path.display());
-        Ok(())
-    }
-
     pub fn from_toml(text: &str) -> Result<Self, toml::de::Error> {
         toml::from_str(text)
     }

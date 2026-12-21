@@ -101,8 +101,12 @@ pub struct App {
     /// Whether the rodio backend runs; off in offscreen tests, which must not open an
     /// audio device.
     pub audio_enabled: bool,
-    /// Whether settings are written to the config file; off in tests.
+    /// Whether settings are written to the config file on exit; off in tests.
     pub persist_config: bool,
+    /// Where the config is written on exit; [`Config::path`] in production.
+    pub config_path: PathBuf,
+    /// Set once the config has been written on exit, so no exit path writes twice.
+    pub config_saved: bool,
     /// A text input has keyboard focus this frame, which suppresses app shortcuts.
     pub text_focused: bool,
     /// The sidebar's animated width this frame.
@@ -194,6 +198,8 @@ impl App {
             first_scan_logged: false,
             audio_enabled: true,
             persist_config: true,
+            config_path: Config::path(),
+            config_saved: false,
             text_focused: false,
             sidebar_width,
             needs_repaint: false,
@@ -227,8 +233,12 @@ impl App {
         self.config_dirty = true;
     }
 
-    pub fn save_config(&mut self) {
-        if !self.persist_config {
+    /// Writes the config to disk. Only ever called from `update`'s exit
+    /// paths, so the file changes only when the app itself exits — never per
+    /// change, and never when a close merely hides the window in the tray.
+    /// Written at most once.
+    pub fn save_config_on_exit(&mut self) {
+        if !self.persist_config || self.config_saved {
             return;
         }
         self.config_dirty = false;
@@ -252,8 +262,12 @@ impl App {
             gallery_viewport_y: self.gallery_offset,
             close_to_tray: self.close_to_tray,
         };
-        if let Err(error) = self.config.save() {
-            log::error!("failed to save config: {error}");
+        match self.config.save_at(&self.config_path) {
+            Ok(()) => {
+                self.config_saved = true;
+                log::info!("saved config to {}", self.config_path.display());
+            }
+            Err(error) => log::error!("failed to save config: {error}"),
         }
     }
 
@@ -808,20 +822,22 @@ impl cpui::App for App {
         }
         if self.quit_requested {
             self.quit_requested = false;
-            self.save_config();
+            self.save_config_on_exit();
             app.quit();
             return;
         }
         // The last window closed for good: write the config and exit.
         if app.windows().is_empty() {
-            self.save_config();
+            self.save_config_on_exit();
             app.quit();
         }
     }
 
     fn close_requested(&mut self, _window: cpui::Window) -> bool {
-        // The config is written only when the window closes, never per change.
-        self.save_config();
+        // No config write here: a close may only hide the window in the
+        // tray, which is not an exit. When the close is accepted, `update`
+        // runs with no window left and writes the config there; the tray's
+        // Exit writes it the same way.
         if self.close_to_tray && self.tray.is_some() {
             self.hide_after_close = true;
             false
@@ -1098,6 +1114,8 @@ impl App {
             first_scan_logged: true,
             audio_enabled: false,
             persist_config: false,
+            config_path: Config::path(),
+            config_saved: false,
             text_focused: false,
             sidebar_width: crate::theme::SIDEBAR_EXPANDED,
             needs_repaint: false,
@@ -1115,8 +1133,31 @@ impl App {
 
 #[cfg(test)]
 mod tests {
-    use super::{MAX_COVER_EDGE, bitmap_from_bytes, same_song_path, search_indices};
-    use crate::types::SongInfo;
+    use std::{
+        path::PathBuf,
+        sync::atomic::{AtomicU64, Ordering},
+    };
+
+    use super::{App, MAX_COVER_EDGE, bitmap_from_bytes, same_song_path, search_indices};
+    use crate::{config::Config, types::SongInfo};
+    use cpui::Window;
+
+    static NEXT_PATH: AtomicU64 = AtomicU64::new(0);
+
+    fn temporary_config_path() -> PathBuf {
+        std::env::temp_dir().join(format!(
+            "zeedle-app-config-test-{}-{}.toml",
+            std::process::id(),
+            NEXT_PATH.fetch_add(1, Ordering::Relaxed)
+        ))
+    }
+
+    fn persistable_app(path: PathBuf) -> App {
+        let mut app = App::fixture();
+        app.persist_config = true;
+        app.config_path = path;
+        app
+    }
 
     fn song(name: &str, singer: &str) -> SongInfo {
         SongInfo {
@@ -1124,6 +1165,42 @@ mod tests {
             singer: singer.to_owned(),
             ..SongInfo::default()
         }
+    }
+
+    #[test]
+    fn closing_the_window_does_not_write_the_config() {
+        use cpui::App as _;
+
+        let path = temporary_config_path();
+        let mut app = persistable_app(path.clone());
+        // Closing the window is an exit only once the framework has taken
+        // the last window away, and a close kept in the tray is not an exit
+        // at all; neither may write the file here.
+        assert!(app.close_requested(Window::MAIN));
+        assert!(
+            !path.exists(),
+            "config must only be written when the app exits"
+        );
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn config_is_written_once_on_exit() {
+        let path = temporary_config_path();
+        let mut app = persistable_app(path.clone());
+        app.volume = 0.33;
+        app.touch_config();
+        app.save_config_on_exit();
+        assert_eq!(Config::load_at(&path).unwrap().volume, 0.33);
+        // A later exit path must not rewrite the file.
+        app.volume = 0.44;
+        app.save_config_on_exit();
+        assert_eq!(
+            Config::load_at(&path).unwrap().volume,
+            0.33,
+            "the config is written exactly once, on exit"
+        );
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]
