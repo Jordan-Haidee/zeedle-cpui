@@ -85,7 +85,7 @@ jobs:
       - name: Install Linux deps
         if: runner.os == 'Linux'
         run: |
-          sudo apt-get update
+          sudo apt-get update || true
           sudo apt-get install -y --no-install-recommends \
             libasound2-dev libfontconfig-dev libxkbcommon-x11-0 pkg-config xvfb mold
           mold --version
@@ -325,15 +325,24 @@ jobs:
           path: dist/*.exe
           if-no-files-found: error
 
-  # The arm64 .msi: cross-built and packaged on an x64 runner. cargo-packager
-  # spawns WiX's candle.exe with a cleared environment, which fails under
-  # x86 emulation on windows-11-arm even though candle runs there in a shell
+      # Hand the exact smoke-tested binary to wix-arm64: jobs run on
+      # separate VMs, so without this the MSI job would rebuild the same
+      # arm64 binary from scratch (and package a different, untested twin).
+      - name: Upload smoke-tested binary for the MSI job
+        uses: actions/upload-artifact@v4
+        with:
+          name: zeedle-cpui-windows-arm64-bin
+          path: target/${{ env.TARGET }}/release/zeedle-cpui.exe
+          if-no-files-found: error
+
+  # The arm64 .msi: packaged on an x64 runner from the binary artifact the
+  # native job built and smoke-launched (no rebuild). cargo-packager spawns
+  # WiX's candle.exe with a cleared environment, which fails under x86
+  # emulation on windows-11-arm even though candle runs there in a shell
   # (and its bundled WiX 3.11 candle rejects `-arch arm64` outright — hence
-  # the 3.14.1 seed, same as the matrix job). An x64 host cannot execute
-  # arm64 binaries, so there is no smoke launch here; instead this job needs
-  # package-windows-arm64, whose native build + smoke launch of the same
-  # source revision on a real arm64 runner is the gate. It runs in parallel
-  # with the rest of the matrix — it only waits for that one job.
+  # the 3.14.1 seed, same as the matrix job). This job needs
+  # package-windows-arm64, so the native smoke launch is its gate; it runs
+  # in parallel with the rest of the matrix — it only waits for that one job.
   wix-arm64:
     name: package · windows-arm64 (msi)
     needs: package-windows-arm64
@@ -348,7 +357,6 @@ jobs:
         run: |
           rustup toolchain install nightly-2026-12-08 --profile minimal
           rustup override set nightly-2026-12-08
-          rustup target add ${{ env.TARGET }}
 
       - uses: Swatinem/rust-cache@v2
         with:
@@ -371,8 +379,17 @@ jobs:
           fi
           cargo packager --version
 
-      - name: Build release binary (arm64, cross)
-        run: cargo build --locked --release --target ${{ env.TARGET }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: zeedle-cpui-windows-arm64-bin
+          path: staged-bin
+
+      - name: Stage smoke-tested binary for packaging
+        shell: bash
+        run: |
+          mkdir -p target/${{ env.TARGET }}/release
+          cp staged-bin/zeedle-cpui.exe target/${{ env.TARGET }}/release/zeedle-cpui.exe
+          ls -la target/${{ env.TARGET }}/release/
 
       - name: Seed WiX 3.14.1 (arm64-capable candle)
         shell: pwsh
