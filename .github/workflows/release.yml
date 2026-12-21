@@ -230,6 +230,9 @@ jobs:
         shell: bash
         run: |
           shopt -s nullglob
+          for dmg in dist/*.dmg; do
+            mv "$dmg" "dist/$(basename "$dmg" | tr ' ' '.')"
+          done
           for app in dist/*.app; do
             # No spaces in asset names (the release action's glob handling
             # drops files whose names contain them), and arch in the name:
