@@ -85,22 +85,39 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             libasound2-dev libfontconfig-dev pkg-config xvfb
 
+      # cache-bin caches ~/.cargo/bin, which includes the cargo-packager
+      # binary installed below: after the first build, installs are a cache
+      # restore (seconds) instead of a source compile. The packager version
+      # is part of the key so bumping PACKAGER_VERSION never restores stale.
       - uses: Swatinem/rust-cache@v2
         with:
-          shared-key: release-${{ matrix.label }}
-          cache-bin: "false"
+          shared-key: release-${{ matrix.label }}-packager-${{ env.PACKAGER_VERSION }}
+          cache-bin: "true"
 
-      # cargo-packager fetches the WiX / NSIS / linuxdeploy toolchains itself
+      # Install cargo-packager from a prebuilt binary wherever possible:
+      # the cargo-binstall action downloads the prebuilt binstall binary
+      # (never compile binstall from source — that alone took minutes), and
+      # binstall then fetches the prebuilt cargo-packager when upstream
+      # provides one. Upstream 0.11.x publishes no CLI binary assets yet, so
+      # the first run on a cold cache quick-builds it once per arch; the
+      # cache-bin restore above makes every later run a download-speed
+      # install. `cargo install` remains only as a last-resort fallback.
+      # cargo-packager itself fetches the WiX / NSIS / linuxdeploy toolchains
       # at packaging time, so no per-platform tool installs are needed here.
-      - name: Install cargo-packager
+      - uses: cargo-bins/cargo-binstall@main
+        continue-on-error: true
+
+      - name: Install cargo-packager (prebuilt)
         shell: bash
         run: |
-          cargo install cargo-binstall --locked || true
-          if command -v cargo-binstall >/dev/null 2>&1; then
-            cargo binstall --no-confirm --locked "cargo-packager@${PACKAGER_VERSION}" || true
+          if cargo packager --version 2>/dev/null | grep -q "cargo-packager ${PACKAGER_VERSION}"; then
+            echo "cargo-packager ${PACKAGER_VERSION} restored from cache"
+          elif command -v cargo-binstall >/dev/null 2>&1; then
+            cargo binstall --no-confirm --locked "cargo-packager@${PACKAGER_VERSION}" \
+              || cargo install cargo-packager --locked --version "${PACKAGER_VERSION}"
+          else
+            cargo install cargo-packager --locked --version "${PACKAGER_VERSION}"
           fi
-          command -v cargo-packager >/dev/null \
-            || cargo install cargo-packager --locked --version "${PACKAGER_VERSION}"
           cargo packager --version
 
       - name: Build release binary
