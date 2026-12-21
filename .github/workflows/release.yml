@@ -45,15 +45,10 @@ jobs:
             runner: windows-latest
             target: x86_64-pc-windows-msvc
             formats: nsis,wix
-          # WiX is intentionally NOT built here: cargo-packager's bundled
-          # WiX 3.11 candle.exe (x86 .NET) fails on the windows-11-arm
-          # runner. The .msi for arm64 is built by the wix-arm64 job below
-          # on an x64 runner; the native smoke launch in this job remains
-          # the gate for it (wix-arm64 needs this whole matrix to pass).
           - label: windows-arm64
             runner: windows-11-arm
             target: aarch64-pc-windows-msvc
-            formats: nsis
+            formats: nsis,wix
           # No Intel Mac runner exists anymore; macos-latest (Apple Silicon)
           # cross-builds the x86_64 binary, which cargo-packager then bundles.
           - label: macos-x64
@@ -189,6 +184,25 @@ jobs:
           Write-Output "smoke ok: app still running after 15s"
           Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
 
+      # cargo-packager bundles WiX 3.11.2, whose candle rejects
+      # `-arch arm64` (CNDL0264: only x86/x64/ia64). WiX 3.14.1 accepts it,
+      # and cargo-packager reuses an existing complete WixTools cache
+      # instead of downloading 3.11 — so seed 3.14.1 into its cache dir
+      # (%LOCALAPPDATA%\.cargo-packager\WixTools) before packaging. This
+      # keeps the arm64 MSI fully parallel in this matrix: native build,
+      # native smoke launch, then NSIS + WiX on the ARM runner itself.
+      - name: Seed WiX 3.14.1 (arm64-capable candle)
+        if: runner.os == 'Windows' && contains(matrix.formats, 'wix')
+        shell: pwsh
+        run: |
+          $wixTools = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) ".cargo-packager\WixTools"
+          if (Test-Path (Join-Path $wixTools 'candle.exe')) { Write-Output "WiX tools already present"; exit 0 }
+          New-Item -ItemType Directory -Force $wixTools | Out-Null
+          $zip = Join-Path $env:RUNNER_TEMP 'wix314-binaries.zip'
+          Invoke-WebRequest -Uri 'https://github.com/wixtoolset/wix3/releases/download/wix3141rtm/wix314-binaries.zip' -OutFile $zip
+          Expand-Archive -Path $zip -DestinationPath $wixTools -Force
+          & (Join-Path $wixTools 'candle.exe') -? | Select-Object -First 2
+
       - name: Package (${{ matrix.formats }})
         shell: bash
         env:
@@ -235,69 +249,9 @@ jobs:
             dist/*.AppImage
           if-no-files-found: error
 
-  # The arm64 .msi: cross-built and packaged on an x64 runner because
-  # cargo-packager's bundled WiX candle.exe will not run on windows-11-arm.
-  # An x64 Windows host cannot execute arm64 binaries, so there is no smoke
-  # launch here — instead this job needs the whole package matrix, which
-  # includes the native windows-arm64 build + smoke launch of the same
-  # source revision on a real arm64 runner.
-  wix-arm64:
-    name: package · windows-arm64 (msi)
-    needs: package
-    runs-on: windows-latest
-    timeout-minutes: 60
-    env:
-      TARGET: aarch64-pc-windows-msvc
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Install pinned Rust toolchain
-        run: |
-          rustup toolchain install nightly-2026-12-08 --profile minimal
-          rustup override set nightly-2026-12-08
-          rustup target add ${{ env.TARGET }}
-
-      - uses: Swatinem/rust-cache@v2
-        with:
-          shared-key: release-windows-arm64msi-packager-${{ env.PACKAGER_VERSION }}
-          cache-bin: "true"
-
-      - uses: cargo-bins/cargo-binstall@main
-        continue-on-error: true
-
-      - name: Install cargo-packager (prebuilt)
-        shell: bash
-        run: |
-          if cargo packager --version 2>/dev/null | grep -q "cargo-packager ${PACKAGER_VERSION}"; then
-            echo "cargo-packager ${PACKAGER_VERSION} restored from cache"
-          elif command -v cargo-binstall >/dev/null 2>&1; then
-            cargo binstall --no-confirm --locked "cargo-packager@${PACKAGER_VERSION}" \
-              || cargo install cargo-packager --locked --version "${PACKAGER_VERSION}"
-          else
-            cargo install cargo-packager --locked --version "${PACKAGER_VERSION}"
-          fi
-          cargo packager --version
-
-      - name: Build release binary (arm64, cross)
-        run: cargo build --locked --release --target ${{ env.TARGET }}
-
-      - name: Package (wix)
-        shell: bash
-        run: |
-          cargo packager --release --target ${{ env.TARGET }} \
-            --formats wix --out-dir dist
-          ls -la dist
-
-      - name: Upload artifacts
-        uses: actions/upload-artifact@v4
-        with:
-          name: zeedle-cpui-windows-arm64-msi
-          path: dist/*.msi
-          if-no-files-found: error
-
   release:
     name: publish GitHub Release
-    needs: [package, wix-arm64]
+    needs: package
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
