@@ -193,6 +193,15 @@ jobs:
           # the AppImage tools instead is the supported workaround.
           APPIMAGE_EXTRACT_AND_RUN: "1"
         run: |
+          if [ "${{ runner.os }}" = "Linux" ]; then
+            # cargo-packager stages its cached AppRun with mode 0744 on
+            # ubuntu-latest, which appimagetool rejects ("group and/or others
+            # cannot execute it"). A first pass populates the tool cache;
+            # chmod the cached AppRun a+rx and pass again (idempotent).
+            cargo packager --release --target ${{ matrix.target }} \
+              --formats ${{ matrix.formats }} --out-dir dist || true
+            find "$HOME/.cache/.cargo-packager" -name 'AppRun-*' -exec chmod a+rx {} + 2>/dev/null || true
+          fi
           cargo packager --release --target ${{ matrix.target }} \
             --formats ${{ matrix.formats }} --out-dir dist
           ls -la dist
