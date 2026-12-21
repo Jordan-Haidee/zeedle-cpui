@@ -230,15 +230,17 @@ jobs:
         shell: bash
         run: |
           shopt -s nullglob
+          # Uniform asset naming across platforms: zeedle-cpui_<ver>_<arch>.*
+          # (the packager names dmg/zip after the "Zeedle CPUI" product name,
+          # spaces included, which also breaks SHA256SUMS name matching).
+          VER=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
           for dmg in dist/*.dmg; do
-            mv "$dmg" "dist/$(basename "$dmg" | tr ' ' '.')"
+            mv "$dmg" "dist/zeedle-cpui_${VER}_$(basename "$dmg" | sed 's/.*_//')"
           done
           for app in dist/*.app; do
-            # No spaces in asset names (the release action's glob handling
-            # drops files whose names contain them), and arch in the name:
-            # both mac jobs would otherwise ship an identical
-            # "Zeedle CPUI.zip" and collide on merge.
-            ditto -c -k --keepParent "$app" "dist/Zeedle.CPUI_${{ matrix.target }}.zip"
+            # Arch in the name: both mac jobs would otherwise ship an
+            # identically named .app zip and collide on merge.
+            ditto -c -k --keepParent "$app" "dist/zeedle-cpui_${VER}_${{ matrix.target }}.zip"
             rm -rf "$app"
           done
           ls -la dist
