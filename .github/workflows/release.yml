@@ -75,6 +75,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # Linking: Linux uses mold and Windows uses rust-lld (bundled with
+      # rustc) via .cargo/config.toml — no extra install needed here.
       - name: Install pinned Rust toolchain
         run: |
           rustup toolchain install nightly-2026-12-08 --profile minimal
