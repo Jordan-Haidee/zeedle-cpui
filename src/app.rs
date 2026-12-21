@@ -42,6 +42,19 @@ pub struct App {
     pub sidebar_expanded: bool,
     pub language: Language,
     pub songs: Vec<SongInfo>,
+    /// Bumped whenever `songs` is replaced; keys the order/search caches.
+    pub songs_version: u32,
+    /// Indices into `songs` in gallery display order, recomputed only when
+    /// the library or the sort changes instead of cloning every song and
+    /// re-sorting on every frame.
+    order_cache: Vec<u32>,
+    order_version: u32,
+    order_field: SortField,
+    order_ascending: bool,
+    /// The query the cached search indices belong to.
+    search_cache_query: String,
+    search_cache_version: u32,
+    search_cache: Vec<u32>,
     pub current: Option<SongInfo>,
     pub lyrics: Vec<LyricItem>,
     pub art: Option<Bitmap>,
@@ -141,6 +154,14 @@ impl App {
             directory,
             config,
             songs: Vec::new(),
+            songs_version: 0,
+            order_cache: Vec::new(),
+            order_version: u32::MAX,
+            order_field: SortField::SongName,
+            order_ascending: true,
+            search_cache_query: String::new(),
+            search_cache_version: u32::MAX,
+            search_cache: Vec::new(),
             current: None,
             lyrics: Vec::new(),
             art: cover.clone(),
@@ -155,7 +176,11 @@ impl App {
             edit: EditState::default(),
             delete_target: None,
             completed_tracks: None,
-            playback: audio::snapshot(),
+            playback: {
+                let mut playback = PlaybackState::default();
+                audio::snapshot_into(&mut playback);
+                playback
+            },
             config_dirty: false,
             manual_lyrics_until: None,
             last_auto_lyric: None,
@@ -256,28 +281,43 @@ impl App {
         self.playback.paused
     }
 
-    /// The songs in the order the gallery shows them.
-    pub fn displayed_songs(&self) -> Vec<SongInfo> {
-        let mut items = self.songs.clone();
-        let field = self.sort_field;
-        let direction = if self.ascending { 1 } else { -1 };
-        items.sort_by(|a, b| {
-            let order = match field {
-                SortField::DurationSecs => a.sort_value(field).total_cmp(&b.sort_value(field)),
-                _ => crate::components::collate(a.sort_text(field), b.sort_text(field)),
-            };
-            if direction < 0 {
-                order.reverse()
-            } else {
-                order
-            }
-        });
-        items
+    /// The indices into `songs` in the order the gallery shows them,
+    /// recomputed only when the library or the sort has changed.
+    pub fn displayed_order(&mut self) -> Vec<u32> {
+        if self.order_version != self.songs_version
+            || self.order_field != self.sort_field
+            || self.order_ascending != self.ascending
+        {
+            let field = self.sort_field;
+            let ascending = self.ascending;
+            let songs = &self.songs;
+            let mut order: Vec<u32> = (0..songs.len() as u32).collect();
+            order.sort_by(|&a, &b| {
+                let (a, b) = (&songs[a as usize], &songs[b as usize]);
+                let order = match field {
+                    SortField::DurationSecs => a.sort_value(field).total_cmp(&b.sort_value(field)),
+                    _ => crate::components::collate(a.sort_text(field), b.sort_text(field)),
+                };
+                if ascending { order } else { order.reverse() }
+            });
+            self.order_cache = order;
+            self.order_version = self.songs_version;
+            self.order_field = field;
+            self.order_ascending = ascending;
+        }
+        self.order_cache.clone()
     }
 
-    /// The scored search results for the current query.
-    pub fn search_results(&self) -> Vec<SongInfo> {
-        search_songs(&self.songs, &self.query)
+    /// The indices of the scored search results for the current query,
+    /// recomputed only when the library or the query has changed.
+    pub fn search_order(&mut self) -> Vec<u32> {
+        if self.search_cache_version != self.songs_version || self.search_cache_query != self.query
+        {
+            self.search_cache = search_indices(&self.songs, &self.query);
+            self.search_cache_version = self.songs_version;
+            self.search_cache_query = self.query.clone();
+        }
+        self.search_cache.clone()
     }
 
     /// Starts reading `path` in the background; [`App::poll_scan`] applies it.
@@ -336,6 +376,7 @@ impl App {
     }
 
     fn apply_scan(&mut self, songs: Vec<SongInfo>, path: PathBuf) {
+        self.songs_version = self.songs_version.wrapping_add(1);
         self.songs = songs;
         self.directory = path;
         let current_path = self.current.as_ref().map(|song| song.song_path.clone());
@@ -434,9 +475,9 @@ impl App {
     }
 
     pub fn play_next(&mut self) {
-        let list = self.songs.clone();
         let next_history_index = self.history_index + 1;
-        let next_history_song = list
+        let next_history_song = self
+            .songs
             .iter()
             .find(|song| {
                 self.history
@@ -445,7 +486,7 @@ impl App {
             })
             .cloned();
         let song = crate::components::playback::select_next_song(
-            &list,
+            &self.songs,
             self.current.as_ref().map(|song| song.song_path.as_str()),
             self.mode,
             &self.history,
@@ -468,14 +509,14 @@ impl App {
     }
 
     pub fn play_previous(&mut self) {
-        let list = self.songs.clone();
         let previous_history_index = self.history_index - 1;
         let previous_history_song = (previous_history_index >= 0)
             .then(|| {
                 self.history
                     .get(previous_history_index as usize)
                     .and_then(|path| {
-                        list.iter()
+                        self.songs
+                            .iter()
                             .find(|song| same_song_path(&song.song_path, path))
                     })
                     .cloned()
@@ -489,7 +530,7 @@ impl App {
             return;
         }
         let song = crate::components::playback::select_previous_song(
-            &list,
+            &self.songs,
             self.current.as_ref().map(|song| song.song_path.as_str()),
             self.mode,
             &self.history,
@@ -502,8 +543,10 @@ impl App {
 
     pub fn toggle_play(&mut self) {
         if self.current.is_none() {
-            if let Some(first) = self.displayed_songs().first().cloned() {
-                self.play_song(first, true);
+            let order = self.displayed_order();
+            if let Some(&first) = order.first() {
+                let song = self.songs[first as usize].clone();
+                self.play_song(song, true);
             }
             return;
         }
@@ -581,7 +624,7 @@ impl App {
     /// Reads the worker once per frame and carries out what changed.
     pub fn poll_playback(&mut self) {
         if self.audio_enabled {
-            self.playback = audio::snapshot();
+            audio::snapshot_into(&mut self.playback);
         }
         if let Some(target) = self.seek_preview
             && ((self.playback.position - target).abs() <= 0.5
@@ -790,26 +833,69 @@ impl cpui::App for App {
 
 /// The cover art of `path` as a bitmap.
 pub fn cover_bitmap(path: &str) -> Option<Bitmap> {
-    library::cover_png(std::path::Path::new(path)).and_then(|bytes| Bitmap::from_png(&bytes).ok())
+    library::cover_bytes(std::path::Path::new(path)).and_then(|bytes| bitmap_from_bytes(&bytes))
 }
 
-/// The metadata editor's preview of a PNG.
-pub fn bitmap_from_png(bytes: &[u8]) -> Option<Bitmap> {
-    Bitmap::from_png(bytes).ok()
+/// The largest edge of a cover bitmap. Covers are shown at most ~190 logical
+/// pixels across, so a multi-megapixel embedded image is downscaled once at
+/// load instead of keeping its full decoded size (several MB) for the whole
+/// session.
+const MAX_COVER_EDGE: u32 = 512;
+
+/// Decodes an encoded image (PNG, JPEG or WebP, chosen by its magic bytes)
+/// into a bitmap capped at [`MAX_COVER_EDGE`].
+pub fn bitmap_from_bytes(bytes: &[u8]) -> Option<Bitmap> {
+    let bitmap = if bytes.starts_with(&[0x89, b'P', b'N', b'G']) {
+        Bitmap::from_png(bytes).ok()
+    } else if bytes.starts_with(&[0xff, 0xd8]) {
+        Bitmap::from_jpeg(bytes).ok()
+    } else if bytes.starts_with(b"RIFF") {
+        Bitmap::from_webp(bytes).ok()
+    } else {
+        Bitmap::from_png(bytes)
+            .ok()
+            .or_else(|| Bitmap::from_jpeg(bytes).ok())
+    }?;
+    Some(cap_bitmap(bitmap))
+}
+
+fn cap_bitmap(bitmap: Bitmap) -> Bitmap {
+    let (width, height) = bitmap.size();
+    let longest = width.max(height);
+    if longest <= MAX_COVER_EDGE || longest == 0 {
+        return bitmap;
+    }
+    let scale = f64::from(MAX_COVER_EDGE) / f64::from(longest);
+    let scaled_width = ((f64::from(width) * scale).round() as u32).max(1);
+    let scaled_height = ((f64::from(height) * scale).round() as u32).max(1);
+    let rgba = cpui_render::scale_rgba(
+        bitmap.rgba(),
+        width,
+        (0, 0, width, height),
+        (scaled_width, scaled_height),
+    );
+    Bitmap::from_rgba(scaled_width, scaled_height, rgba).unwrap_or(bitmap)
 }
 
 /// Paths compare after normalizing their separators, as on Windows.
 pub fn same_song_path(left: &str, right: &str) -> bool {
-    left.replace('\\', "/") == right.replace('\\', "/")
+    // Byte-wise: `\\` and `/` are ASCII and cannot appear inside a UTF-8
+    // multibyte sequence, so this matches the old replace-based compare
+    // without allocating two strings per call.
+    left.len() == right.len()
+        && left
+            .bytes()
+            .zip(right.bytes())
+            .all(|(a, b)| a == b || ((a == b'\\' || a == b'/') && (b == b'\\' || b == b'/')))
 }
 
-/// The search scoring of the reference app.
-pub fn search_songs(songs: &[SongInfo], raw_query: &str) -> Vec<SongInfo> {
+/// The indices of the search scoring of the reference app, in result order.
+pub fn search_indices(songs: &[SongInfo], raw_query: &str) -> Vec<u32> {
     let term = raw_query.trim().to_lowercase();
     if term.is_empty() {
         return Vec::new();
     }
-    let mut scored: Vec<(i32, usize, SongInfo)> = songs
+    let mut scored: Vec<(i32, u32)> = songs
         .iter()
         .enumerate()
         .filter_map(|(index, song)| {
@@ -832,11 +918,11 @@ pub fn search_songs(songs: &[SongInfo], raw_query: &str) -> Vec<SongInfo> {
             } else {
                 0
             });
-            (score > 0).then(|| (score, index, song.clone()))
+            (score > 0).then_some((score, index as u32))
         })
         .collect();
     scored.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
-    scored.into_iter().map(|(_, _, song)| song).collect()
+    scored.into_iter().map(|(_, index)| index).collect()
 }
 
 /// A random value in `0..1`; the reference uses `Math.random`.
@@ -883,7 +969,7 @@ pub fn load_editor(song: &SongInfo) -> EditState {
         cover_preview: metadata
             .cover
             .as_deref()
-            .and_then(bitmap_from_png)
+            .and_then(bitmap_from_bytes)
             .or_else(|| cover_bitmap(&song.song_path)),
         lyrics_path: String::new(),
         lyrics_name: String::new(),
@@ -957,6 +1043,14 @@ impl App {
             sidebar_expanded: true,
             language: Language::En,
             songs: songs.clone(),
+            songs_version: 0,
+            order_cache: Vec::new(),
+            order_version: u32::MAX,
+            order_field: SortField::SongName,
+            order_ascending: true,
+            search_cache_query: String::new(),
+            search_cache_version: u32::MAX,
+            search_cache: Vec::new(),
             current: songs.first().cloned(),
             lyrics,
             art: cover.clone(),
@@ -1016,5 +1110,59 @@ impl App {
             tray_failed: true,
             config,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{MAX_COVER_EDGE, bitmap_from_bytes, same_song_path, search_indices};
+    use crate::types::SongInfo;
+
+    fn song(name: &str, singer: &str) -> SongInfo {
+        SongInfo {
+            song_name: name.to_owned(),
+            singer: singer.to_owned(),
+            ..SongInfo::default()
+        }
+    }
+
+    #[test]
+    fn paths_compare_across_separators() {
+        assert!(same_song_path(r"C:\Music\A.mp3", "C:/Music/A.mp3"));
+        assert!(same_song_path(r"C:\Music\A.mp3", r"C:\Music\A.mp3"));
+        assert!(!same_song_path(r"C:\Music\A.mp3", "C:/Music/B.mp3"));
+        assert!(!same_song_path(r"C:\Music\A.mp3", "C:/Music/A.mp3x"));
+        assert!(same_song_path("C:\\歌词\\曲.mp3", "C:/歌词/曲.mp3"));
+    }
+
+    #[test]
+    fn search_indices_keep_the_reference_scoring() {
+        let songs = vec![
+            song("Nova", "Someone"),
+            song("Nova Scotia", "Someone"),
+            song("Another Nova", "Someone"),
+            song("Quiet", "Nova Ensemble"),
+            song("Silent", "Someone"),
+        ];
+        assert_eq!(search_indices(&songs, "nova"), vec![0, 1, 2, 3]);
+        assert!(search_indices(&songs, "  ").is_empty());
+        assert!(search_indices(&songs, "missing").is_empty());
+    }
+
+    #[test]
+    fn oversized_covers_are_capped_at_decode() {
+        let width = 1200u32;
+        let height = 600u32;
+        let rgba = vec![200u8, 100, 50, 255];
+        let mut pixels = Vec::with_capacity((width * height * 4) as usize);
+        for _ in 0..width * height {
+            pixels.extend_from_slice(&rgba);
+        }
+        let png = cpui_render::png::encode(width, height, &pixels);
+        let bitmap = bitmap_from_bytes(&png).expect("a decodable PNG");
+        assert_eq!(bitmap.size(), (MAX_COVER_EDGE, MAX_COVER_EDGE / 2));
+        // The bundled cover is below the cap and keeps its exact pixels.
+        let cover = bitmap_from_bytes(crate::app::COVER_PNG).expect("the bundled cover");
+        assert_eq!(cover.size(), (420, 420));
     }
 }

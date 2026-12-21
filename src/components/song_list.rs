@@ -6,7 +6,7 @@ use crate::{
     app::{App, load_editor, same_song_path},
     components::{Lucide, lucide},
     theme::SONG_ROW_HEIGHT,
-    types::{SongInfo, SortField},
+    types::SortField,
 };
 
 impl App {
@@ -67,21 +67,27 @@ impl App {
             });
     }
 
-    /// The virtual list of songs. `gallery` restores and keeps the saved scroll
-    /// position.
-    pub fn song_rows(&mut self, ui: &mut Ui<'_>, items: &[SongInfo], gallery: bool) {
+    /// The virtual list of songs given as indices into `self.songs` (the
+    /// gallery order or the search results). `gallery` restores and keeps
+    /// the saved scroll position.
+    pub fn song_rows(&mut self, ui: &mut Ui<'_>, order: &[u32], gallery: bool) {
         let p = self.palette(ui);
-        if items.is_empty() {
+        if order.is_empty() {
             self.empty_library(ui);
             return;
         }
+        let songs = &self.songs;
         let response = ui
-            .list(items.len())
+            .list(order.len())
             .row_height(SONG_ROW_HEIGHT)
             .fill()
-            .row_key(|index| items[index].song_path.clone())
+            // Key by the scan-assigned id (stable for a song within one
+            // scan, unique across the library): a Copy key, unlike the path
+            // string CPUI may also read for rows it does not build.
+            .row_key(|index| songs[order[index] as usize].id)
             .show(|ui, index| {
-                let song = &items[index];
+                let song_index = order[index] as usize;
+                let song = &self.songs[song_index];
                 let playing = self
                     .current
                     .as_ref()
@@ -101,15 +107,17 @@ impl App {
                     })
                     .1;
                 if row.double_clicked() {
-                    self.play_song(song.clone(), true);
+                    let song = self.songs[song_index].clone();
+                    self.play_song(song, true);
                 }
                 ui.context_menu(&row).children(|ui| {
                     if ui.menu_item(self.t("Edit metadata…")).clicked() {
-                        self.edit = load_editor(song);
+                        let song = self.songs[song_index].clone();
+                        self.edit = load_editor(&song);
                     }
                     ui.menu_separator();
                     if ui.menu_item(self.t("Delete song…")).danger().clicked() {
-                        self.delete_target = Some(song.clone());
+                        self.delete_target = Some(self.songs[song_index].clone());
                     }
                 });
             });

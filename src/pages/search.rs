@@ -13,7 +13,7 @@ impl App {
         let p = self.palette(ui);
         let language = self.language;
         let placeholder = tr(language, "Search songs or artists...");
-        let results = self.search_results();
+        let results = self.search_order();
         let results_template = tr(language, "{count} results found");
         let empty_label = tr(language, "Type to search your music");
 

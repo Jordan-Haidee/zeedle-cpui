@@ -1,5 +1,6 @@
 use std::{
     fs::File,
+    io::BufReader,
     path::PathBuf,
     sync::{
         Arc, Mutex, OnceLock,
@@ -13,7 +14,7 @@ use std::{
 use crate::spectrum::{SpectrumChunk, TapSource, default_spectrum, try_start_spectrum_worker};
 use crate::types::PlaybackState;
 use cpui::Waker;
-use rodio::{Decoder, DeviceSinkBuilder, Player, Source};
+use rodio::{Decoder, DeviceSinkBuilder, MixerDeviceSink, Player, Source};
 
 enum Command {
     Load(PathBuf, bool),
@@ -36,6 +37,85 @@ struct Backend {
 
 static BACKEND: OnceLock<Backend> = OnceLock::new();
 
+/// A decoded track waiting for the output device: appended to the player on
+/// the first play request. The device (and the spectrum worker) are opened
+/// lazily, so an app that is only ever idle-paused neither enumerates audio
+/// hardware nor runs a WASAPI stream.
+struct Pending {
+    source: TapSource<Decoder<BufReader<File>>>,
+    seek: Duration,
+}
+
+/// The output device and its player, created on first use.
+struct AudioOut {
+    sink: Option<MixerDeviceSink>,
+    player: Option<Player>,
+    fft_rx: Option<mpsc::Receiver<SpectrumChunk>>,
+    spectrum: Arc<Mutex<Vec<f32>>>,
+    spectrum_enabled: Arc<AtomicBool>,
+    tried: bool,
+}
+
+impl AudioOut {
+    /// Opens the default output device (once) and starts the spectrum
+    /// worker; returns the player when the device is available.
+    fn ensure(&mut self, state: &Arc<Mutex<PlaybackState>>) -> Option<&Player> {
+        if self.player.is_none() && !self.tried {
+            self.tried = true;
+            if let Some(rx) = self.fft_rx.take() {
+                try_start_spectrum_worker(
+                    rx,
+                    Arc::clone(&self.spectrum),
+                    Arc::clone(&self.spectrum_enabled),
+                );
+            }
+            match DeviceSinkBuilder::open_default_sink() {
+                Ok(mut sink) => {
+                    sink.log_on_drop(false);
+                    self.player = Some(Player::connect_new(sink.mixer()));
+                    self.sink = Some(sink);
+                }
+                Err(error) => {
+                    log::error!("audio output unavailable: {error}");
+                    state.lock().unwrap().error = format!("Audio output unavailable: {error}");
+                }
+            }
+        }
+        self.player.as_ref()
+    }
+}
+
+/// Appends the pending track to the player (opening the device first) and
+/// plays it from its seek position. Returns whether the player is playing.
+fn start_pending(
+    out: &mut AudioOut,
+    pending: &mut Option<Pending>,
+    state: &Arc<Mutex<PlaybackState>>,
+    counted_end: &mut bool,
+) -> bool {
+    if out.ensure(state).is_none() {
+        return false;
+    }
+    let Some(pending_track) = pending.take() else {
+        return out
+            .player
+            .as_ref()
+            .is_some_and(|player| !player.is_paused());
+    };
+    let volume = state.lock().unwrap().volume;
+    let player = out.player.as_ref().unwrap();
+    player.clear();
+    player.pause();
+    player.append(pending_track.source);
+    // Always seek (even to zero): `get_pos` otherwise keeps reporting the
+    // replaced source's position.
+    let _ = player.try_seek(pending_track.seek);
+    player.set_volume(volume);
+    *counted_end = false;
+    player.play();
+    true
+}
+
 #[allow(clippy::collapsible_if)]
 fn backend() -> &'static Backend {
     BACKEND.get_or_init(|| {
@@ -55,27 +135,23 @@ fn backend() -> &'static Backend {
         #[cfg(not(target_arch = "wasm32"))]
         {
             let (fft_tx, fft_rx) = mpsc::sync_channel::<SpectrumChunk>(4);
-            try_start_spectrum_worker(fft_rx, Arc::clone(&spectrum), Arc::clone(&spectrum_enabled));
             let thread_state = Arc::clone(&state);
+            let thread_spectrum = Arc::clone(&spectrum);
             let thread_spectrum_enabled = Arc::clone(&spectrum_enabled);
             let thread_waker = Arc::clone(&waker);
             thread::Builder::new()
                 .name("zeedle-audio".into())
                 .spawn(move || {
                     log::info!("audio backend thread running");
-                    let mut sink = DeviceSinkBuilder::open_default_sink();
-                    if let Ok(sink) = &mut sink {
-                        sink.log_on_drop(false);
-                    }
-                    let player = sink
-                        .as_ref()
-                        .ok()
-                        .map(|sink| Player::connect_new(sink.mixer()));
-                    if let Err(error) = &sink {
-                        log::error!("audio output unavailable: {error}");
-                        thread_state.lock().unwrap().error =
-                            format!("Audio output unavailable: {error}");
-                    }
+                    let mut out = AudioOut {
+                        sink: None,
+                        player: None,
+                        fft_rx: Some(fft_rx),
+                        spectrum: thread_spectrum,
+                        spectrum_enabled: Arc::clone(&thread_spectrum_enabled),
+                        tried: false,
+                    };
+                    let mut pending: Option<Pending> = None;
                     let mut active_duration = 0.0;
                     let mut last_update = Instant::now();
                     // Set once per finished track, so the count moves once.
@@ -83,7 +159,20 @@ fn backend() -> &'static Backend {
 
                     loop {
                         let mut changed = false;
-                        match rx.recv_timeout(Duration::from_millis(60)) {
+                        // While paused nothing on the worker side can change:
+                        // the position is frozen and the track cannot end.
+                        // Block on the channel (commands still wake it at
+                        // once) instead of polling every 60 ms.
+                        let playing = out
+                            .player
+                            .as_ref()
+                            .is_some_and(|player| !player.empty() && !player.is_paused());
+                        let timeout = if playing {
+                            Duration::from_millis(60)
+                        } else {
+                            Duration::from_secs(3600)
+                        };
+                        match rx.recv_timeout(timeout) {
                             Ok(Command::Load(path, autoplay)) => {
                                 log::info!("loading audio file: {}", path.display());
                                 let result = File::open(&path)
@@ -91,45 +180,74 @@ fn backend() -> &'static Backend {
                                     .and_then(|file| {
                                         Decoder::try_from(file).map_err(|error| error.to_string())
                                     });
-                                match (player.as_ref(), result) {
-                                    (Some(player), Ok(source)) => {
+                                match result {
+                                    Ok(source) => {
                                         active_duration = source
                                             .total_duration()
                                             .map_or(0.0, |d| d.as_secs_f32());
-                                        player.clear();
-                                        player.pause();
-                                        player.append(TapSource::new(
+                                        let source = TapSource::new(
                                             source,
                                             fft_tx.clone(),
                                             Arc::clone(&thread_spectrum_enabled),
-                                        ));
-                                        // `get_pos` keeps the position of the
-                                        // source this one replaced (a seek
-                                        // before a load leaves it part-way in),
-                                        // so the new track starts counted from
-                                        // zero here.
-                                        let _ = player.try_seek(Duration::ZERO);
-                                        player.set_volume(thread_state.lock().unwrap().volume);
-                                        counted_end = false;
-                                        if autoplay {
-                                            player.play();
+                                        );
+                                        if autoplay || out.player.is_some() {
+                                            pending = Some(Pending {
+                                                source,
+                                                seek: Duration::ZERO,
+                                            });
+                                            counted_end = false;
+                                            if out.ensure(&thread_state).is_some() {
+                                                // `get_pos` keeps the position of the
+                                                // source this one replaced (a seek
+                                                // before a load leaves it part-way in),
+                                                // so the new track starts counted from
+                                                // zero here.
+                                                let player = out.player.as_ref().unwrap();
+                                                player.clear();
+                                                player.pause();
+                                                let track = pending.take().unwrap();
+                                                player.append(track.source);
+                                                let _ = player.try_seek(Duration::ZERO);
+                                                player.set_volume(
+                                                    thread_state.lock().unwrap().volume,
+                                                );
+                                                if autoplay {
+                                                    player.play();
+                                                }
+                                            } else {
+                                                counted_end = true;
+                                            }
+                                        } else {
+                                            pending = Some(Pending {
+                                                source,
+                                                seek: Duration::ZERO,
+                                            });
+                                            counted_end = true;
                                         }
                                         let mut state = thread_state.lock().unwrap();
                                         state.position = 0.0;
                                         state.duration = active_duration;
-                                        state.paused = !autoplay;
+                                        state.paused = !autoplay
+                                            || out.player.as_ref().is_none_or(|p| p.is_paused());
                                         state.error.clear();
                                         changed = true;
                                     }
-                                    (_, Err(error)) => {
+                                    Err(error) => {
                                         log::error!("failed to load {}: {error}", path.display());
                                         thread_state.lock().unwrap().error = error;
                                     }
-                                    (None, Ok(_)) => {}
                                 }
                             }
                             Ok(Command::SetPaused(paused, reply)) => {
-                                let actual = if let Some(player) = player.as_ref() {
+                                if !paused && pending.is_some() {
+                                    start_pending(
+                                        &mut out,
+                                        &mut pending,
+                                        &thread_state,
+                                        &mut counted_end,
+                                    );
+                                }
+                                let actual = if let Some(player) = out.player.as_ref() {
                                     if paused {
                                         player.pause();
                                     } else if !player.empty() {
@@ -144,7 +262,14 @@ fn backend() -> &'static Backend {
                                 changed = true;
                             }
                             Ok(Command::Toggle) => {
-                                if let Some(player) = player.as_ref() {
+                                if pending.is_some() && out.player.is_none() {
+                                    start_pending(
+                                        &mut out,
+                                        &mut pending,
+                                        &thread_state,
+                                        &mut counted_end,
+                                    );
+                                } else if let Some(player) = out.player.as_ref() {
                                     if !player.empty() {
                                         if player.is_paused() {
                                             player.play();
@@ -155,9 +280,10 @@ fn backend() -> &'static Backend {
                                 }
                             }
                             Ok(Command::Stop) => {
-                                if let Some(player) = player.as_ref() {
+                                if let Some(player) = out.player.as_ref() {
                                     player.clear();
                                 }
+                                pending = None;
                                 active_duration = 0.0;
                                 counted_end = true;
                                 let mut state = thread_state.lock().unwrap();
@@ -167,7 +293,7 @@ fn backend() -> &'static Backend {
                                 changed = true;
                             }
                             Ok(Command::Seek(seconds)) => {
-                                if let Some(player) = player.as_ref() {
+                                if let Some(player) = out.player.as_ref() {
                                     if !player.empty() {
                                         if let Err(error) = player
                                             .try_seek(Duration::from_secs_f32(seconds.max(0.0)))
@@ -177,10 +303,14 @@ fn backend() -> &'static Backend {
                                         }
                                         changed = true;
                                     }
+                                } else if let Some(track) = pending.as_mut() {
+                                    track.seek = Duration::from_secs_f32(seconds.max(0.0));
+                                    thread_state.lock().unwrap().position = seconds.max(0.0);
+                                    changed = true;
                                 }
                             }
                             Ok(Command::Volume(volume)) => {
-                                if let Some(player) = player.as_ref() {
+                                if let Some(player) = out.player.as_ref() {
                                     player.set_volume(volume);
                                 }
                                 thread_state.lock().unwrap().volume = volume;
@@ -190,7 +320,7 @@ fn backend() -> &'static Backend {
                         }
 
                         if last_update.elapsed() >= Duration::from_millis(80) {
-                            if let Some(player) = player.as_ref() {
+                            if let Some(player) = out.player.as_ref() {
                                 let mut state = thread_state.lock().unwrap();
                                 let before = (state.position, state.paused, state.completed);
                                 if !player.empty() {
@@ -279,12 +409,29 @@ pub(crate) fn set_spectrum_enabled(enabled: bool) {
     }
 }
 
-/// The worker's state plus the spectrum the FFT worker last wrote.
-pub(crate) fn snapshot() -> PlaybackState {
+/// Copies the worker's state plus the spectrum the FFT worker last wrote
+/// into `out`, reusing its existing allocations instead of cloning the
+/// error string and spectrum buffer on every frame.
+pub(crate) fn snapshot_into(out: &mut PlaybackState) {
     let backend = backend();
-    let mut state = backend.state.lock().unwrap().clone();
-    state.spectrum = backend.spectrum.lock().unwrap().clone();
-    state
+    {
+        let state = backend.state.lock().unwrap();
+        out.position = state.position;
+        out.duration = state.duration;
+        out.paused = state.paused;
+        out.volume = state.volume;
+        out.completed = state.completed;
+        if out.error != state.error {
+            out.error.clear();
+            out.error.push_str(&state.error);
+        }
+    }
+    let spectrum = backend.spectrum.lock().unwrap();
+    if out.spectrum.len() == spectrum.len() {
+        out.spectrum.copy_from_slice(&spectrum);
+    } else {
+        out.spectrum.clone_from(&spectrum);
+    }
 }
 
 /// The spectrum bars alone, without taking the rest of the state.

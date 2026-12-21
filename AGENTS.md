@@ -82,7 +82,7 @@ src/
   assets/          # icons, cover art
 ```
 
-`Cargo.toml` uses `cpui = "0.4.1"` and edition 2024. Application state lives in fields of the `App`
+`Cargo.toml` uses `cpui = "0.4.3"` and edition 2024. Application state lives in fields of the `App`
 struct; the interface is rebuilt every frame (immediate mode). Do not mechanically translate TSX
 structure into Rust.
 
@@ -126,7 +126,7 @@ time and keep `target/` small:
   `incremental = false`, and `debug = false` for dependencies.
 - `[unstable] codegen-backend = true` is required for the per-profile backend setting.
 
-This configuration has been verified on Windows with CPUI 0.4.1 (`cargo check` and `cargo build`
+This configuration has been verified on Windows with CPUI 0.4.3 (`cargo check` and `cargo build`
 succeed). Do not change the pinned nightly without checking Cranelift component compatibility. If a
 future CPUI version fails under Cranelift, remove `codegen-backend = "cranelift"` and document why;
 never fall back to an on-screen run for verification.

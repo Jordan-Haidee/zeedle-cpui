@@ -8,8 +8,8 @@ impl App {
     pub fn gallery_page(&mut self, ui: &mut Ui<'_>) {
         ui.container(Style::column().fill()).children(|ui| {
             self.song_table_header(ui);
-            let items = self.displayed_songs();
-            self.song_rows(ui, &items, true);
+            let order = self.displayed_order();
+            self.song_rows(ui, &order, true);
         });
     }
 }

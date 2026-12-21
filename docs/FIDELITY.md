@@ -95,6 +95,9 @@ LLVM backend builds and runs the same code. `rust-toolchain.toml` is unchanged.
 | Menu items have no icons. | CPUI menus show built-in icons only and the reference context menu has none. |
 | `repeat-2` is used for recursive mode, `repeat` for in-order and primary-colored for both. | Same as the reference. |
 | The spectrum is analysed at most every 80 ms, once per player-panel redraw, instead of for every 256-sample window. | The bars cannot be seen faster than the panel redraws; nsh ran an FFT per window (about 172 a second at 44.1 kHz) and most of them were never displayed. The FFT size, window function and 48 bars are unchanged. |
+| The audio output device and the spectrum worker open on the first play, not at startup. The first track is still decoded at load, so its duration and a paused seek behave the same. | An idle-paused app then holds no WASAPI stream, device enumeration or FFT thread. First play pays the one-time device open (tens of ms, with no layout or interaction change); rodio recording and the MP4/AAC demuxer are also dropped because the library scan only surfaces MP3/FLAC/WAV/OGG files. |
+| Cover art is capped at a 512 px longest edge when decoded, area-averaged with CPUI's own scaler. | Covers are displayed at most ~190 logical px; a full-resolution embedded image (several MB decoded) otherwise stayed resident all session. The bundled 420 px cover is below the cap and untouched. |
+| Gallery order and search results are cached as index lists, and cover bytes go straight from the tag to CPUI's decoders. | The same order and scores, computed once per library/sort/query change instead of cloning every song each frame; embedded JPEG/PNG/WebP covers render identically without a decode-to-PNG-to-decode round trip through the `image` crate (now a test-only PNG writer). |
 
 ## Alignment check
 

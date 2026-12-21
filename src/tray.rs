@@ -119,9 +119,8 @@ impl Tray {
 /// The app icon as RGBA pixels for the tray.
 fn icon() -> Option<tray_icon::Icon> {
     const SIZE: u32 = 32;
-    let image = image::load_from_memory(crate::app::COVER_PNG)
-        .ok()?
-        .to_rgba8();
-    let image = image::imageops::resize(&image, SIZE, SIZE, image::imageops::FilterType::Lanczos3);
-    tray_icon::Icon::from_rgba(image.into_raw(), SIZE, SIZE).ok()
+    let cover = cpui::Bitmap::from_png(crate::app::COVER_PNG).ok()?;
+    let (width, height) = cover.size();
+    let rgba = cpui_render::scale_rgba(cover.rgba(), width, (0, 0, width, height), (SIZE, SIZE));
+    tray_icon::Icon::from_rgba(rgba, SIZE, SIZE).ok()
 }

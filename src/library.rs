@@ -1,11 +1,8 @@
 //! Music library scanning, tag reading and editing, ported from the nsh
-//! reference app. Covers are returned as PNG bytes, which the interface
-//! decodes into a bitmap.
+//! reference app. Covers are returned as the encoded bytes stored in the
+//! file, which the interface decodes (and downscales) itself.
 
-use std::{
-    io::Cursor,
-    path::{Path, PathBuf},
-};
+use std::path::{Path, PathBuf};
 
 use lofty::{
     config::WriteOptions,
@@ -144,14 +141,18 @@ fn cover_picture(tag: &Tag) -> Option<&Picture> {
         .or_else(|| tag.pictures().first())
 }
 
-/// The embedded album art, re-encoded as PNG, or `None`.
-pub fn cover_png(path: &Path) -> Option<Vec<u8>> {
+/// The embedded album art as stored in the file, or `None`.
+pub fn cover_bytes(path: &Path) -> Option<Vec<u8>> {
     let tagged = lofty::read_from_path(path).ok()?;
+    cover_bytes_from(&tagged)
+}
+
+fn cover_bytes_from(tagged: &lofty::file::TaggedFile) -> Option<Vec<u8>> {
     let picture = tagged
         .primary_tag()
         .and_then(cover_picture)
         .or_else(|| tagged.tags().iter().find_map(cover_picture))?;
-    image_png(picture.data()).ok()
+    Some(picture.data().to_vec())
 }
 
 pub fn editor_metadata(path: &Path) -> EditorMetadata {
@@ -181,7 +182,7 @@ pub fn editor_metadata(path: &Path) -> EditorMetadata {
         artist,
         album,
         lyrics,
-        cover: cover_png(path),
+        cover: cover_bytes_from(&tagged),
     }
 }
 
@@ -239,31 +240,33 @@ pub fn update_metadata(
         .map_or_else(|error| error.to_string(), |_| String::new())
 }
 
-/// Re-encodes an image as PNG.
-pub fn image_png(bytes: &[u8]) -> Result<Vec<u8>, String> {
-    let image = image::load_from_memory(bytes).map_err(|error| error.to_string())?;
-    let mut encoded = Cursor::new(Vec::new());
-    image
-        .write_to(&mut encoded, image::ImageFormat::Png)
-        .map_err(|error| error.to_string())?;
-    Ok(encoded.into_inner())
-}
-
 pub fn load_cover_picture(path: &Path) -> Result<Picture, String> {
     let extension = path
         .extension()
         .and_then(|value| value.to_str())
         .unwrap_or_default();
-    let (expected, mime) = match extension.to_ascii_lowercase().as_str() {
-        "png" => (image::ImageFormat::Png, MimeType::Png),
-        "jpg" | "jpeg" => (image::ImageFormat::Jpeg, MimeType::Jpeg),
+    let (mime, is_png) = match extension.to_ascii_lowercase().as_str() {
+        "png" => (MimeType::Png, true),
+        "jpg" | "jpeg" => (MimeType::Jpeg, false),
         _ => return Err("Choose a PNG or JPEG cover image".into()),
     };
     let bytes = std::fs::read(path).map_err(|error| error.to_string())?;
-    if image::guess_format(&bytes).ok() != Some(expected) {
+    // The format must match the extension, and the data must decode, before
+    // the original bytes are embedded unchanged.
+    let magic_ok = if is_png {
+        bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a])
+    } else {
+        bytes.starts_with(&[0xff, 0xd8, 0xff])
+    };
+    if !magic_ok {
         return Err("The selected file is not a valid PNG or JPEG image".into());
     }
-    image::load_from_memory(&bytes).map_err(|error| error.to_string())?;
+    let decoded = if is_png {
+        cpui::Bitmap::from_png(&bytes)
+    } else {
+        cpui::Bitmap::from_jpeg(&bytes)
+    };
+    decoded.map_err(|error| error.to_string())?;
     Ok(Picture::unchecked(bytes)
         .pic_type(PictureType::CoverFront)
         .mime_type(mime)

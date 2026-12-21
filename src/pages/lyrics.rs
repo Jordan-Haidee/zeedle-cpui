@@ -74,7 +74,12 @@ impl App {
                 measured_artwork = artwork.rect().w;
 
                 if has_lyrics {
-                    let lyrics = self.lyrics.clone();
+                    // The list is virtual: `show` builds only the rows near
+                    // the view. Index into `self.lyrics` instead of cloning
+                    // every line (and its text) on every frame; the key
+                    // closure keeps its own reference for the same reason the
+                    // song list does.
+                    let lyrics = &self.lyrics;
                     let list = ui
                         .list(lyrics.len())
                         .row_height(LYRIC_ROW_HEIGHT)
@@ -83,9 +88,8 @@ impl App {
                         .fill()
                         .row_key(|index| (lyrics[index].time.to_bits(), index))
                         .show(|ui, index| {
-                            let line = &lyrics[index];
+                            let line = &self.lyrics[index];
                             let time = line.time;
-                            let text = line.text.clone();
                             let is_active = active == Some(index);
                             let row = ui
                                 .row()
@@ -96,7 +100,7 @@ impl App {
                                 .justify_center()
                                 .hover(|s| s.bg(p.song_hover))
                                 .children_with_response(|ui| {
-                                    ui.text(text)
+                                    ui.text(&line.text)
                                         .text_size(if is_active { 20.0 } else { 17.0 })
                                         .text_color(if is_active {
                                             p.primary

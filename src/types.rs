@@ -125,6 +125,7 @@ pub struct EditorMetadata {
     pub title: String,
     pub artist: String,
     pub album: String,
+    /// The embedded cover's encoded bytes, exactly as stored in the file.
     pub cover: Option<Vec<u8>>,
     pub lyrics: String,
 }

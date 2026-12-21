@@ -5,7 +5,7 @@ use std::path::Path;
 use cpui::{FontWeight, Key, Style, Ui};
 
 use crate::{
-    app::{App, bitmap_from_png},
+    app::{App, bitmap_from_bytes},
     library,
     theme::Palette,
 };
@@ -137,8 +137,7 @@ impl App {
                                             .pick_file()
                                     {
                                         if let Ok(bytes) = std::fs::read(&path)
-                                            && let Ok(png) = library::image_png(&bytes)
-                                            && let Some(bitmap) = bitmap_from_png(&png)
+                                            && let Some(bitmap) = bitmap_from_bytes(&bytes)
                                         {
                                             self.edit.cover_path =
                                                 path.to_string_lossy().into_owned();

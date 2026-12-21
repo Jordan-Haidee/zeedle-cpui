@@ -4,12 +4,17 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
-cpui = "0.4.1"
-image = "0.25"
+# JPEG/WebP cover decoding through CPUI's own decoders (zune-jpeg /
+# image-webp); the full `image` crate (AVIF/EXR/TIFF/GIF encoders, rayon)
+# stays out of the release binary and is a test-only dependency below.
+cpui = { version = "0.4.3", features = ["jpeg", "webp"] }
+cpui-render = "0.4.3"
 lofty = "0.24"
 open = "=5.4.0"
 rfd = "0.15"
-rodio = "0.22.2"
+# Playback only: no recording input path, and no MP4/AAC demuxer the library
+# scan (MP3/FLAC/WAV/OGG) can never hand it.
+rodio = { version = "0.22.2", default-features = false, features = ["playback", "flac", "mp3", "vorbis", "wav", "dither"] }
 rustfft = "6.2"
 serde = { version = "1", features = ["derive"] }
 home = "0.5.11"
@@ -17,6 +22,17 @@ toml = "0.9.5"
 chrono = "0.4.42"
 env_logger = "0.11.8"
 log = "0.4.28"
+
+[dev-dependencies]
+# Screenshot PNG writing in the offscreen render tests; PNG only.
+image = { version = "0.25", default-features = false, features = ["png"] }
+
+[profile.release]
+# The idle footprint is dominated by touched code/data pages, so link the
+# whole program into one optimized, stripped binary.
+lto = "fat"
+codegen-units = 1
+strip = true
 
 # System tray. Windows and macOS use the platform tray; Linux uses the pure-Rust
 # StatusNotifierItem (ksni) backend so no GTK system libraries are required.
