@@ -112,13 +112,39 @@ fn renders_every_page_in_both_themes_and_sizes() {
 /// The committed README screenshots under `docs/screenshots/`: the dark
 /// theme at the default 900×510 with the sidebar collapsed, mirroring the
 /// reference README's captures — including the playing song: "Love Story"
-/// by Taylor Swift at 00:25 of 03:56, the same library list and search
-/// query its screenshots show. The cover art stays the bundled Zeedle
-/// cover rather than the album artwork in the reference captures.
+/// by Taylor Swift with the same library list there. Everything song-
+/// specific is taken from the real recording: the cover is the picture
+/// embedded in its tags (`src/assets/love-story-cover.jpg`, extracted
+/// from the MP3), the lyric lines and timestamps are the excerpt around
+/// the chorus from its LRC, and the spectrum bars are computed from the
+/// decoded audio at the shown playback position with `spectrum.rs`'
+/// Hann window, 256-point FFT and 24-bins-per-channel averaging (peak-
+/// normalised per window). Gallery/Search/Editor sit at 00:25, Lyrics
+/// and About at 02:06 where the prince-and-princess line is active.
 /// Regenerate with `cargo test renders_readme_screenshots`.
 #[test]
 fn renders_readme_screenshots() {
-    use crate::types::{LyricItem, SongInfo};
+    use crate::{
+        app::bitmap_from_bytes,
+        types::{LyricItem, SongInfo},
+    };
+
+    // 48 bars (left channel mirrored first, then right) from the decoded
+    // audio windows at 25 s and 126 s, computed offline from the MP3.
+    const SPECTRUM_AT_25: [f32; 48] = [
+        0.0169, 0.0763, 0.0894, 0.103, 0.0774, 0.0819, 0.0855, 0.0886, 0.108, 0.137, 0.0673, 0.179,
+        0.297, 0.273, 0.0554, 0.103, 0.0762, 0.169, 0.108, 0.179, 0.334, 0.447, 0.58, 0.694, 0.688,
+        0.596, 0.319, 0.315, 0.164, 0.114, 0.163, 0.0754, 0.1, 0.0626, 0.265, 0.288, 0.173, 0.0637,
+        0.132, 0.105, 0.086, 0.0839, 0.0845, 0.078, 0.101, 0.0902, 0.0771, 0.0234,
+    ];
+    const SPECTRUM_AT_126: [f32; 48] = [
+        0.00338, 0.0362, 0.059, 0.118, 0.0851, 0.0943, 0.102, 0.0942, 0.0888, 0.121, 0.142, 0.227,
+        0.153, 0.163, 0.172, 0.153, 0.221, 0.288, 0.197, 0.274, 0.281, 0.391, 0.328, 0.702, 0.698,
+        0.427, 0.256, 0.199, 0.225, 0.206, 0.23, 0.165, 0.205, 0.14, 0.126, 0.13, 0.18, 0.13,
+        0.145, 0.0825, 0.0635, 0.0692, 0.0651, 0.0708, 0.0998, 0.0614, 0.0319, 0.00363,
+    ];
+    let cover = bitmap_from_bytes(include_bytes!("assets/love-story-cover.jpg"))
+        .expect("the embedded Love Story cover decodes");
 
     // The library visible in the reference gallery capture, in title order.
     let library: [(&str, &str, f32); 12] = [
@@ -152,32 +178,53 @@ fn renders_readme_screenshots() {
         })
         .collect();
     let love_story = songs[10].clone();
-    // The lines around the active one in the reference lyrics capture, timed
-    // so that at the 00:25 playback position the active line is the prince
-    // and princess line, as there.
+    // The chorus excerpt from the recording's LRC file, with its real
+    // timestamps (each line's duration is the gap to the next); at the
+    // 02:06 position the prince-and-princess line is the active one.
+    // (time, duration, text)
     let lyrics: Vec<LyricItem> = [
-        (6.5, "Stay away from Juliet"),
-        (10.0, "But you were everything to me"),
-        (13.5, "I was begging you please don't go"),
-        (17.0, "And I said Romeo take me somewhere we can be alone"),
-        (20.5, "I'll be waiting all there's left to do is run"),
-        (24.0, "You'll be the prince and I'll be the princess"),
-        (27.5, "It's a love story baby just say yes"),
-        (31.0, "Romeo save me they're trying to tell me how to feel"),
-        (34.5, "This love is difficult but it's real"),
-        (38.0, "Don't be afraid we'll make it out of this mess"),
-        (41.5, "It's a love story baby just say yes"),
-        (45.0, "Oh oh"),
+        (105.961, 2.195, "Stay away from Juliet"),
+        (108.156, 2.319, "But you were everything to me"),
+        (110.475, 4.978, "I was begging you please don't go"),
+        (
+            115.453,
+            5.648,
+            "And I said Romeo take me somewhere we can be alone",
+        ),
+        (
+            121.101,
+            4.022,
+            "I'll be waiting all there's left to do is run",
+        ),
+        (
+            125.123,
+            4.071,
+            "You'll be the prince and I'll be the princess",
+        ),
+        (129.194, 4.055, "It's a love story baby just say yes"),
+        (
+            133.249,
+            4.237,
+            "Romeo save me they're trying to tell me how to feel",
+        ),
+        (137.486, 3.788, "This love is difficult but it's real"),
+        (
+            141.274,
+            3.975,
+            "Don't be afraid we'll make it out of this mess",
+        ),
+        (145.249, 7.419, "It's a love story baby just say yes"),
+        (152.668, 4.0, "Oh oh"),
     ]
     .into_iter()
-    .map(|(time, text)| LyricItem {
+    .map(|(time, duration, text)| LyricItem {
         time,
-        duration: 3.5,
+        duration,
         text: text.to_owned(),
     })
     .collect();
 
-    let readme_app = |page: Page| {
+    let readme_app = |page: Page, position: f32, spectrum: [f32; 48]| {
         let mut app = App::fixture();
         app.page = page;
         app.sidebar_expanded = false;
@@ -188,8 +235,12 @@ fn renders_readme_screenshots() {
         app.songs_version += 1;
         app.current = Some(love_story.clone());
         app.lyrics = lyrics.clone();
-        app.playback.position = 25.0;
+        // `art` is the playing song's cover; `cover` stays the bundled
+        // Zeedle image the title bar shows as the app icon.
+        app.art = Some(cover.clone());
+        app.playback.position = position;
         app.playback.duration = love_story.duration_secs;
+        app.playback.spectrum = spectrum.to_vec();
         app.history = vec![love_story.song_path.clone()];
         app.history_index = 0;
         app
@@ -203,13 +254,18 @@ fn renders_readme_screenshots() {
         (Page::Settings, "settings"),
         (Page::About, "about"),
     ] {
-        let mut app = readme_app(page);
-        // Spectrum on everywhere (checked in Settings, as in the reference),
-        // but with flat bars on Settings so they do not cover its controls.
+        // Gallery/Search sit at 00:25 (as in the reference gallery capture);
+        // Lyrics/About at 02:06, where the prince-and-princess line is
+        // active. Spectrum is on everywhere (checked in Settings, as in the
+        // reference), but with flat bars on Settings so they do not cover
+        // its controls.
+        let (position, spectrum) = match page {
+            Page::Lyrics | Page::About => (126.0, SPECTRUM_AT_126),
+            Page::Settings => (25.0, [0.0; 48]),
+            _ => (25.0, SPECTRUM_AT_25),
+        };
+        let mut app = readme_app(page, position, spectrum);
         app.show_spectrum = true;
-        if page == Page::Settings {
-            app.playback.spectrum = vec![0.0; 48];
-        }
         if page == Page::Search {
             app.query = "Love Story".into();
         }
@@ -222,14 +278,14 @@ fn renders_readme_screenshots() {
             directory,
         );
     }
-    let mut editor = readme_app(Page::Gallery);
+    let mut editor = readme_app(Page::Gallery, 25.0, SPECTRUM_AT_25);
     editor.edit = EditState {
         song: Some(love_story.clone()),
         title: love_story.song_name.clone(),
         artist: love_story.singer.clone(),
         album: "Fearless (Platinum Edition)".into(),
-        cover_preview: editor.cover.clone(),
-        lyrics_preview: "[offset:0]\n[00:00.000]Love Story - Taylor Swift\n[00:04.050]Lyrics by: Taylor Swift\n[00:08.100]Composed by: Taylor Swift\n[00:12.150]Produced by: Nathan Chapman\n[00:16.206]We were both young when I first saw you".into(),
+        cover_preview: editor.art.clone(),
+        lyrics_preview: "[offset:0]\n[00:00.000]Love Story - Taylor Swift\n[00:04.050]Lyrics by：Taylor Swift\n[00:08.100]Composed by：Taylor Swift\n[00:12.150]Produced by：Nathan Chapman/Taylor Swift\n[00:16.206]We were both young when I first saw you\n[00:19.939]I close my eyes and the flashback starts\n[00:23.525]I'm standing there on a balcony in summer air".into(),
         ..EditState::default()
     };
     render_named_in(

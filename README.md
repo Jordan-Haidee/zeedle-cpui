@@ -54,9 +54,12 @@ While no text field is focused:
 Full-window captures in the dark theme at the default 900×510 window size,
 with the sidebar collapsed and the same playing song as the
 [reference screenshots](https://github.com/Jordan-Haidee/zeedle-nsh/tree/main/docs/screenshots)
-— “Love Story” by Taylor Swift. They are rendered offscreen; regenerate them
-with `cargo test renders_readme_screenshots`. (The cover art shown is the
-bundled Zeedle cover, not the album artwork from the reference captures.)
+— “Love Story” by Taylor Swift, shown playing at 00:25 (02:06 on the Lyrics
+page). The song-specific details are real: the cover is the artwork embedded
+in the recording's tags, the lyrics and their timestamps come from its LRC
+file, and the spectrum bars are computed from the decoded audio at the shown
+position. The captures are rendered offscreen; regenerate them with
+`cargo test renders_readme_screenshots`.
 
 ### Music library
 
