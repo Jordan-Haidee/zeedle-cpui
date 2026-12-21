@@ -231,7 +231,9 @@ jobs:
         run: |
           shopt -s nullglob
           for app in dist/*.app; do
-            ditto -c -k --keepParent "$app" "${app%.app}.zip"
+            # Arch in the name: both mac jobs would otherwise ship a file
+            # literally called "Zeedle CPUI.zip" and collide on merge.
+            ditto -c -k --keepParent "$app" "dist/${app%.app}_${{ matrix.target }}.zip"
             rm -rf "$app"
           done
           ls -la dist
@@ -444,6 +446,9 @@ jobs:
 
       - name: Generate SHA256SUMS
         run: |
+          # The raw arm64 exe is an internal hand-off artifact for the MSI
+          # job, not a release asset (the NSIS installer supersedes it).
+          rm -f artifacts/zeedle-cpui.exe
           cd artifacts
           sha256sum -- * > SHA256SUMS
           cat SHA256SUMS
