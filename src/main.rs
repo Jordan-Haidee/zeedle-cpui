@@ -27,6 +27,15 @@ use crate::theme::{cpui_themes, default_font_family};
 
 fn main() -> Result<(), cpui::Error> {
     logger::init_default_logger(None);
+    // Only one player may run at a time: a second launch (double-clicked
+    // shortcut, autostart entry, ...) exits quietly instead of opening a
+    // second window and a second audio output.
+    let instance = single_instance::SingleInstance::new("Zeedle CPUI")
+        .expect("failed to create the single-instance handle");
+    if !instance.is_single() {
+        log::warn!("Zeedle CPUI can only run one instance; exiting");
+        return Ok(());
+    }
     let config = Config::load();
     let (light, dark) = cpui_themes();
     let fonts = {

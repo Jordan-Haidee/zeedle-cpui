@@ -22,6 +22,9 @@ toml = "0.9.5"
 chrono = "0.4.42"
 env_logger = "0.11.8"
 log = "0.4.28"
+# One running player per user session (named mutex on Windows, lock file on
+# Unix), matching the sibling Slint build's approach in main().
+single-instance = "0.3.3"
 
 [dev-dependencies]
 # Screenshot PNG writing in the offscreen render tests; PNG only.
