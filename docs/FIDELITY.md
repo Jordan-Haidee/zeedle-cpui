@@ -94,6 +94,7 @@ LLVM backend builds and runs the same code. `rust-toolchain.toml` is unchanged.
 | The metadata editor's content is ~4 px taller than the reference at 500 px height, so its bottom padding is 12 px instead of 16. | Font metrics differ slightly; the panel keeps the reference's 450 px height. |
 | Menu items have no icons. | CPUI menus show built-in icons only and the reference context menu has none. |
 | `repeat-2` is used for recursive mode, `repeat` for in-order and primary-colored for both. | Same as the reference. |
+| The spectrum is analysed at most every 80 ms, once per player-panel redraw, instead of for every 256-sample window. | The bars cannot be seen faster than the panel redraws; nsh ran an FFT per window (about 172 a second at 44.1 kHz) and most of them were never displayed. The FFT size, window function and 48 bars are unchanged. |
 
 ## Alignment check
 
@@ -115,7 +116,7 @@ The remaining differences are one to two pixels, from glyph rasterization.
 ## Verification
 
 `cargo test` covers config round trips (including an existing NSH config),
-i18n, logger formatting and rotation, spectrum-independent library parsing,
+i18n, logger formatting and rotation, spectrum window pacing, library parsing,
 playlist selection, icon parsing, and offscreen renders of every page in both
 themes at 900×510 and 850×500, plus sidebar states, empty/error states,
 dialogs, and pointer/keyboard interactions (sidebar navigation, sidebar

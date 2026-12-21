@@ -17,21 +17,33 @@ pub const FFT_SIZE: usize = 256;
 pub const SPECTRUM_BINS_PER_CH: usize = 24;
 pub const SPECTRUM_BINS: usize = SPECTRUM_BINS_PER_CH * 2;
 
+/// How often a window is analysed. The player panel redraws about every 80 ms
+/// while playing, so anything faster is computed and thrown away unseen: nsh
+/// ran an FFT for every 256-sample window (about 172 a second at 44.1 kHz).
+pub const SPECTRUM_INTERVAL: Duration = Duration::from_millis(80);
+
 pub fn default_spectrum() -> Vec<f32> {
     vec![0.0; SPECTRUM_BINS]
 }
 
+/// One analysed window, sent by the tap to the FFT worker. Fixed-size arrays
+/// keep the audio thread from allocating a buffer every few milliseconds.
 pub struct SpectrumChunk {
-    pub left: Vec<f32>,
-    pub right: Vec<f32>,
+    pub left: [f32; FFT_SIZE],
+    pub right: [f32; FFT_SIZE],
 }
 
 pub struct TapSource<S> {
     inner: S,
     ch_count: u16,
     frame_index: u16,
-    left_buf: Vec<f32>,
-    right_buf: Vec<f32>,
+    left: [f32; FFT_SIZE],
+    right: [f32; FFT_SIZE],
+    /// Samples collected towards the next window; one per frame.
+    filled: usize,
+    /// When the last window was sent, so windows between two analyses are
+    /// dropped instead of queued.
+    last_sent: Instant,
     tx: mpsc::SyncSender<SpectrumChunk>,
     spectrum_enabled: Arc<AtomicBool>,
 }
@@ -50,8 +62,14 @@ impl<S> TapSource<S> {
             inner,
             ch_count,
             frame_index: 0,
-            left_buf: Vec::with_capacity(FFT_SIZE),
-            right_buf: Vec::with_capacity(FFT_SIZE),
+            left: [0.0; FFT_SIZE],
+            right: [0.0; FFT_SIZE],
+            filled: 0,
+            // The first window is analysed at once, so a played song shows its
+            // spectrum without waiting for the interval.
+            last_sent: Instant::now()
+                .checked_sub(SPECTRUM_INTERVAL)
+                .unwrap_or_else(Instant::now),
             tx,
             spectrum_enabled,
         }
@@ -68,30 +86,38 @@ where
         let sample = self.inner.next()?;
         let channel = self.frame_index;
         self.frame_index += 1;
-
         if self.frame_index >= self.ch_count {
             self.frame_index = 0;
         }
 
         if !self.spectrum_enabled.load(Ordering::Relaxed) {
+            self.filled = 0;
             return Some(sample);
         }
 
+        // One frame per sample: a mono sample fills both channels, and on a
+        // stereo stream the right channel completes the frame.
         if self.ch_count <= 1 {
-            self.left_buf.push(sample);
-            self.right_buf.push(sample);
+            self.left[self.filled] = sample;
+            self.right[self.filled] = sample;
+            self.filled += 1;
         } else if channel == 0 {
-            self.left_buf.push(sample);
+            self.left[self.filled] = sample;
         } else if channel == 1 {
-            self.right_buf.push(sample);
+            self.right[self.filled] = sample;
+            self.filled += 1;
         }
 
-        if self.left_buf.len() >= FFT_SIZE && self.right_buf.len() >= FFT_SIZE {
-            let mut left = Vec::with_capacity(FFT_SIZE);
-            let mut right = Vec::with_capacity(FFT_SIZE);
-            std::mem::swap(&mut left, &mut self.left_buf);
-            std::mem::swap(&mut right, &mut self.right_buf);
-            let _ = self.tx.try_send(SpectrumChunk { left, right });
+        if self.filled >= FFT_SIZE {
+            self.filled = 0;
+            let now = Instant::now();
+            if now.duration_since(self.last_sent) >= SPECTRUM_INTERVAL {
+                self.last_sent = now;
+                let _ = self.tx.try_send(SpectrumChunk {
+                    left: self.left,
+                    right: self.right,
+                });
+            }
         }
 
         Some(sample)
@@ -120,8 +146,7 @@ where
 
     fn try_seek(&mut self, pos: Duration) -> Result<(), rodio::source::SeekError> {
         self.frame_index = 0;
-        self.left_buf.clear();
-        self.right_buf.clear();
+        self.filled = 0;
         self.inner.try_seek(pos)
     }
 }
@@ -142,28 +167,15 @@ pub fn try_start_spectrum_worker(
         let mut peak = 1e-6f32;
         let mut mags_left = vec![0.0; FFT_SIZE / 2];
         let mut mags_right = vec![0.0; FFT_SIZE / 2];
-        // A 256-sample chunk arrives every few milliseconds at 44.1 kHz, far
-        // more often than bars can be seen. Analyse the newest chunk at about
-        // 30 Hz and drop the rest, which keeps the FFT off the CPU otherwise.
-        const ANALYSIS_INTERVAL: Duration = Duration::from_millis(33);
-        let mut last_analysis = Instant::now() - ANALYSIS_INTERVAL;
 
         while let Ok(mut chunk) = rx.recv() {
             if !spectrum_enabled.load(Ordering::Relaxed) {
                 continue;
             }
-            // Only the latest audio matters; stale chunks are discarded.
+            // The tap already paces the windows; draining keeps only the
+            // newest one if the worker ever falls behind.
             while let Ok(newer) = rx.try_recv() {
                 chunk = newer;
-            }
-            let now = Instant::now();
-            if now.duration_since(last_analysis) < ANALYSIS_INTERVAL {
-                continue;
-            }
-            last_analysis = now;
-
-            if chunk.left.len() != FFT_SIZE || chunk.right.len() != FFT_SIZE {
-                continue;
             }
 
             for i in 0..FFT_SIZE {
@@ -198,8 +210,8 @@ pub fn try_start_spectrum_worker(
             }
 
             let bin_size = (mags_left.len() / SPECTRUM_BINS_PER_CH).max(1);
-            let mut bars_left = vec![0.0; SPECTRUM_BINS_PER_CH];
-            let mut bars_right = vec![0.0; SPECTRUM_BINS_PER_CH];
+            let mut bars_left = [0.0; SPECTRUM_BINS_PER_CH];
+            let mut bars_right = [0.0; SPECTRUM_BINS_PER_CH];
             for (b, bar) in bars_left.iter_mut().enumerate() {
                 let start = b * bin_size;
                 let end = if b == SPECTRUM_BINS_PER_CH - 1 {
@@ -234,12 +246,77 @@ pub fn try_start_spectrum_worker(
 
             peak *= 0.98;
 
-            let mut bars = Vec::with_capacity(SPECTRUM_BINS);
-            bars.extend(bars_left.into_iter().rev());
-            bars.extend(bars_right);
+            // The left channel is mirrored, as nsh draws it: lows at the
+            // outside, highs towards the middle.
+            let mut bars = [0.0; SPECTRUM_BINS];
+            for (i, bar) in bars_left.iter().rev().enumerate() {
+                bars[i] = *bar;
+            }
+            for (i, bar) in bars_right.iter().enumerate() {
+                bars[SPECTRUM_BINS_PER_CH + i] = *bar;
+            }
             if let Ok(mut guard) = spectrum.lock() {
-                *guard = bars;
+                guard.copy_from_slice(&bars);
             }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn source(samples: Vec<f32>) -> rodio::buffer::SamplesBuffer {
+        rodio::buffer::SamplesBuffer::new(
+            NonZero::new(2).unwrap(),
+            NonZero::new(44_100).unwrap(),
+            samples,
+        )
+    }
+
+    #[test]
+    fn the_tap_analyses_a_window_at_most_once_per_interval() {
+        let (tx, rx) = mpsc::sync_channel(8);
+        let enabled = Arc::new(AtomicBool::new(true));
+        // Ten seconds of audio consumed far faster than real time: only the
+        // first window fits in one interval, so the rest must be dropped.
+        let mut tap = TapSource::new(source(vec![0.25; 44_100 * 2 * 10]), tx, enabled);
+        for _ in 0..44_100 * 2 * 10 {
+            tap.next();
+        }
+        let mut sent = 0;
+        while rx.try_recv().is_ok() {
+            sent += 1;
+        }
+        assert!(sent <= 2, "{sent} windows analysed in well under 80 ms");
+    }
+
+    #[test]
+    fn a_mono_window_fills_both_channels() {
+        let (tx, rx) = mpsc::sync_channel(8);
+        let enabled = Arc::new(AtomicBool::new(true));
+        let mono = rodio::buffer::SamplesBuffer::new(
+            NonZero::new(1).unwrap(),
+            NonZero::new(44_100).unwrap(),
+            vec![0.5; FFT_SIZE],
+        );
+        let mut tap = TapSource::new(mono, tx, enabled);
+        for _ in 0..FFT_SIZE {
+            tap.next();
+        }
+        let chunk = rx.try_recv().expect("a window");
+        assert!(chunk.left.iter().all(|sample| *sample == 0.5));
+        assert!(chunk.right.iter().all(|sample| *sample == 0.5));
+    }
+
+    #[test]
+    fn a_disabled_tap_sends_nothing() {
+        let (tx, rx) = mpsc::sync_channel(8);
+        let enabled = Arc::new(AtomicBool::new(false));
+        let mut tap = TapSource::new(source(vec![0.5; FFT_SIZE * 4]), tx, enabled);
+        for _ in 0..FFT_SIZE * 4 {
+            tap.next();
+        }
+        assert!(rx.try_recv().is_err());
+    }
 }

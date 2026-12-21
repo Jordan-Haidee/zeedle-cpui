@@ -7,11 +7,12 @@ pub mod lyrics;
 pub mod search;
 pub mod settings;
 
-use cpui::{Style, Ui};
+use cpui::{Rect, Sizing, Style, Ui};
 
 use crate::{
     app::App,
     components::{Lucide, lucide},
+    spectrum::SPECTRUM_BINS,
     theme::CONTENT_CORNER_RADIUS,
     types::Page,
 };
@@ -52,32 +53,33 @@ impl App {
             });
     }
 
-    /// The 48 spectrum bars, half the pane wide, at 30% opacity.
+    /// The 48 spectrum bars, half the pane wide, at 30% opacity. One canvas
+    /// draws them all: 48 laid-out widgets for 48 plain rectangles cost more
+    /// per frame than the bars are worth.
     fn spectrum_overlay(&self, ui: &mut Ui<'_>) {
         let p = self.palette(ui);
-        let bars = self.playback.spectrum.clone();
-        ui.row()
-            .absolute()
-            .bottom(0)
-            .left(0)
-            .right(0)
-            .h(60)
-            .justify_center()
-            .items_end()
+        let bars = &self.playback.spectrum;
+        let color = p.primary.alpha(0.3);
+        ui.container(Style::default().absolute().bottom(0).left(0).right(0).h(60))
             .children(|ui| {
-                ui.row()
-                    .h(60)
-                    .w(cpui::Sizing::Percent(0.5))
-                    .items_end()
-                    .opacity(0.3)
-                    .children(|ui| {
-                        for bar in bars.iter().take(48) {
-                            ui.container(
-                                Style::default()
-                                    .w(cpui::Sizing::Grow(1.0))
-                                    .h(bar.clamp(0.0, 1.0) * 60.0)
-                                    .rounded(1)
-                                    .bg(p.primary),
+                ui.canvas(Sizing::FILL, 60)
+                    .pointer_events_none()
+                    .paint(|painter| {
+                        let (width, height) = painter.size();
+                        let area = width * 0.5;
+                        let left = (width - area) / 2.0;
+                        let bar_width = area / SPECTRUM_BINS as f32;
+                        for (index, value) in bars.iter().take(SPECTRUM_BINS).enumerate() {
+                            let bar_height = value.clamp(0.0, 1.0) * height;
+                            painter.rounded(
+                                Rect::new(
+                                    left + index as f32 * bar_width,
+                                    height - bar_height,
+                                    bar_width,
+                                    bar_height,
+                                ),
+                                1.0,
+                                color,
                             );
                         }
                     });
