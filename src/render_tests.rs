@@ -1,5 +1,6 @@
 //! Offscreen rendering checks: every page, both themes and sizes. The PNGs go
-//! to `target/screenshots/`, which is never committed.
+//! to `target/screenshots/`, which is never committed — except the README
+//! set `renders_readme_screenshots` writes to `docs/screenshots/`.
 
 use std::path::Path;
 
@@ -13,7 +14,10 @@ use crate::{
 };
 
 fn save_png(snapshot: &Snapshot, name: &str) {
-    let directory = Path::new("target/screenshots");
+    save_png_in(snapshot, name, Path::new("target/screenshots"));
+}
+
+fn save_png_in(snapshot: &Snapshot, name: &str, directory: &Path) {
     std::fs::create_dir_all(directory).unwrap();
     let mut rgba = Vec::with_capacity(snapshot.pixels.len() * 4);
     for &pixel in &snapshot.pixels {
@@ -29,8 +33,26 @@ fn save_png(snapshot: &Snapshot, name: &str) {
 }
 
 /// Renders `app` at `width` × `height` for a few frames so that layout settles,
-/// then writes the last frame as `name`.png.
+/// then writes the last frame as `name`.png under `target/screenshots/`.
 fn render_named(app: &mut App, name: &str, width: f32, height: f32, light: bool) {
+    render_named_in(
+        app,
+        name,
+        width,
+        height,
+        light,
+        Path::new("target/screenshots"),
+    );
+}
+
+fn render_named_in(
+    app: &mut App,
+    name: &str,
+    width: f32,
+    height: f32,
+    light: bool,
+    directory: &Path,
+) {
     app.light_ui = light;
     app.follow_system_theme = false;
     let theme = cpui_theme(
@@ -52,7 +74,7 @@ fn render_named(app: &mut App, name: &str, width: f32, height: f32, light: bool)
         std::thread::sleep(std::time::Duration::from_millis(30));
         context.frame(&mut target, app);
     }
-    save_png(target.snapshot(), name);
+    save_png_in(target.snapshot(), name, directory);
 }
 
 fn render(app: &mut App, name: &str, light: bool) {
@@ -85,6 +107,139 @@ fn renders_every_page_in_both_themes_and_sizes() {
             );
         }
     }
+}
+
+/// The committed README screenshots under `docs/screenshots/`: the dark
+/// theme at the default 900×510 with the sidebar collapsed, mirroring the
+/// reference README's captures — including the playing song: "Love Story"
+/// by Taylor Swift at 00:25 of 03:56, the same library list and search
+/// query its screenshots show. The cover art stays the bundled Zeedle
+/// cover rather than the album artwork in the reference captures.
+/// Regenerate with `cargo test renders_readme_screenshots`.
+#[test]
+fn renders_readme_screenshots() {
+    use crate::types::{LyricItem, SongInfo};
+
+    // The library visible in the reference gallery capture, in title order.
+    let library: [(&str, &str, f32); 12] = [
+        ("Deadman", "蔡徐坤", 235.0),
+        ("Dream It Possible", "Delacey", 204.0),
+        ("Faded", "Alan Walker", 212.0),
+        ("God Is A Girl", "Groove Coverage", 184.0),
+        ("GODS", "League Of Legends/NewJeans (뉴진스)", 220.0),
+        ("Jasmine", "蔡徐坤", 237.0),
+        (
+            "Know My Name",
+            "True Damage/英雄联盟/Sofia Reyes/Vic Mensa/Becky G",
+            212.0,
+        ),
+        ("Legends Never Die", "英雄联盟/Against the Current", 235.0),
+        ("Lemon", "米津玄師", 256.0),
+        ("Let It Go", "Idina Menzel", 224.0),
+        ("Love Story", "Taylor Swift", 236.0),
+        ("My Heart Will Go On", "Céline Dion", 280.0),
+    ];
+    let songs: Vec<SongInfo> = library
+        .iter()
+        .enumerate()
+        .map(|(index, (name, artist, seconds))| SongInfo {
+            id: index as i32,
+            song_name: (*name).to_owned(),
+            singer: (*artist).to_owned(),
+            duration: format!("{:02}:{:02}", *seconds as u32 / 60, *seconds as u32 % 60),
+            duration_secs: *seconds,
+            song_path: format!("C:\\Users\\dell\\Music\\{name}.mp3"),
+        })
+        .collect();
+    let love_story = songs[10].clone();
+    // The lines around the active one in the reference lyrics capture, timed
+    // so that at the 00:25 playback position the active line is the prince
+    // and princess line, as there.
+    let lyrics: Vec<LyricItem> = [
+        (6.5, "Stay away from Juliet"),
+        (10.0, "But you were everything to me"),
+        (13.5, "I was begging you please don't go"),
+        (17.0, "And I said Romeo take me somewhere we can be alone"),
+        (20.5, "I'll be waiting all there's left to do is run"),
+        (24.0, "You'll be the prince and I'll be the princess"),
+        (27.5, "It's a love story baby just say yes"),
+        (31.0, "Romeo save me they're trying to tell me how to feel"),
+        (34.5, "This love is difficult but it's real"),
+        (38.0, "Don't be afraid we'll make it out of this mess"),
+        (41.5, "It's a love story baby just say yes"),
+        (45.0, "Oh oh"),
+    ]
+    .into_iter()
+    .map(|(time, text)| LyricItem {
+        time,
+        duration: 3.5,
+        text: text.to_owned(),
+    })
+    .collect();
+
+    let readme_app = |page: Page| {
+        let mut app = App::fixture();
+        app.page = page;
+        app.sidebar_expanded = false;
+        // The fixture's order/search caches are versioned against its own
+        // song list, so replacing `songs` would keep serving stale indices
+        // into it; bump the version to force a recompute.
+        app.songs = songs.clone();
+        app.songs_version += 1;
+        app.current = Some(love_story.clone());
+        app.lyrics = lyrics.clone();
+        app.playback.position = 25.0;
+        app.playback.duration = love_story.duration_secs;
+        app.history = vec![love_story.song_path.clone()];
+        app.history_index = 0;
+        app
+    };
+
+    let directory = Path::new("docs/screenshots");
+    for (page, page_name) in [
+        (Page::Gallery, "gallery"),
+        (Page::Search, "search"),
+        (Page::Lyrics, "lyrics"),
+        (Page::Settings, "settings"),
+        (Page::About, "about"),
+    ] {
+        let mut app = readme_app(page);
+        // Spectrum on everywhere (checked in Settings, as in the reference),
+        // but with flat bars on Settings so they do not cover its controls.
+        app.show_spectrum = true;
+        if page == Page::Settings {
+            app.playback.spectrum = vec![0.0; 48];
+        }
+        if page == Page::Search {
+            app.query = "Love Story".into();
+        }
+        render_named_in(
+            &mut app,
+            &format!("{page_name}.png"),
+            900.0,
+            510.0,
+            false,
+            directory,
+        );
+    }
+    let mut editor = readme_app(Page::Gallery);
+    editor.edit = EditState {
+        song: Some(love_story.clone()),
+        title: love_story.song_name.clone(),
+        artist: love_story.singer.clone(),
+        album: "Fearless (Platinum Edition)".into(),
+        cover_preview: editor.cover.clone(),
+        lyrics_preview: "[offset:0]\n[00:00.000]Love Story - Taylor Swift\n[00:04.050]Lyrics by: Taylor Swift\n[00:08.100]Composed by: Taylor Swift\n[00:12.150]Produced by: Nathan Chapman\n[00:16.206]We were both young when I first saw you".into(),
+        ..EditState::default()
+    };
+    render_named_in(
+        &mut editor,
+        "metadata-editor.png",
+        900.0,
+        510.0,
+        false,
+        directory,
+    );
 }
 
 #[test]
