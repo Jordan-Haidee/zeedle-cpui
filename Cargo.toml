@@ -1,6 +1,6 @@
 [package]
 name = "zeedle-cpui"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 
 [dependencies]
@@ -43,6 +43,13 @@ muda = "0.22"
 [target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
 tray-icon = { version = "0.28", default-features = false, features = ["ksni"] }
 muda = { version = "0.22", default-features = false, features = ["snapshot"] }
+
+# Windows executable resources (icon + version info), embedded by build.rs
+# via winresource so the .exe carries its icon even outside an installer.
+# The installers get the same icon from the packager `icons` list below
+# (NSIS setup/wizard icon, WiX ProductIcon/ARPPRODUCTICON).
+[target.'cfg(windows)'.build-dependencies]
+winresource = "0.1"
 
 # cargo-packager configuration (https://docs.crabnebula.dev/packager/).
 # The packager version itself is pinned in .github/workflows/release.yml.

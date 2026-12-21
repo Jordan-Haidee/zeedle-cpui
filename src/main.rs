@@ -1,4 +1,8 @@
 //! Zeedle, rebuilt with CPUI.
+// Release Windows builds are GUI-subsystem apps: no console window behind
+// the player. Debug builds keep the console so `cargo run` shows the log
+// output; the logger also writes to `~/.zeedle.log` either way.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
 mod audio;
