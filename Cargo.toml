@@ -60,6 +60,12 @@ icons = ["src/assets/icon.png", "src/assets/icon.ico", "src/assets/icon.icns"]
 binaries = [{ path = "zeedle-cpui", main = true }]
 
 [package.metadata.packager.deb]
-# CPUI/rodio dlopen or link system ALSA + fontconfig at runtime.
-depends = ["libasound2t64 | libasound2", "libfontconfig1"]
+# CPUI/rodio dlopen or link system ALSA + fontconfig at runtime, and the
+# X11 backend dlopens libxkbcommon-x11 (the app panics without it).
+depends = ["libasound2t64 | libasound2", "libfontconfig1", "libxkbcommon-x11-0"]
 section = "sound"
+
+[package.metadata.packager.appimage]
+# dlopen'ed at runtime (not linked), so linuxdeploy would miss these
+# without an explicit entry.
+libs = ["libxkbcommon.so.0", "libxkbcommon-x11.so.0"]
