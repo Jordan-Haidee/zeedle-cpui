@@ -231,9 +231,11 @@ jobs:
         run: |
           shopt -s nullglob
           for app in dist/*.app; do
-            # Arch in the name: both mac jobs would otherwise ship a file
-            # literally called "Zeedle CPUI.zip" and collide on merge.
-            ditto -c -k --keepParent "$app" "dist/${app%.app}_${{ matrix.target }}.zip"
+            # No spaces in asset names (the release action's glob handling
+            # drops files whose names contain them), and arch in the name:
+            # both mac jobs would otherwise ship an identical
+            # "Zeedle CPUI.zip" and collide on merge.
+            ditto -c -k --keepParent "$app" "dist/Zeedle.CPUI_${{ matrix.target }}.zip"
             rm -rf "$app"
           done
           ls -la dist
